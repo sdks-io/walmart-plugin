@@ -1,6 +1,6 @@
 ---
 name: typescript-testing
-description: Load before writing tests for code that calls an APIMatic-generated TypeScript SDK — faking `ClientOptions.fetch` or intercepting global `fetch`, wire-shaped stub bodies, asserting the request the SDK built, error, decode and auth failure paths, OAuth token stubs, and the on-by-default retries.
+description: Load before writing tests for code that calls an APIMatic-generated TypeScript SDK — faking `ClientOptions.fetch` or intercepting global `fetch`, wire-shaped stub bodies, asserting the request the SDK built, error, decode and auth failure paths, OAuth token stubs, paged walks, and the on-by-default retries.
 ---
 
 # Testing code that uses an APIMatic TypeScript SDK
@@ -88,12 +88,16 @@ function clientReturning(...responses: Response[]) {
 runs out on the second attempt. Leave it on every test client that is not *about* retrying.
 
 **Logging is off unless the environment turns it on.** A test client with no `logging` reads
-`{APICLIENTTYPENAME}_LOG` (the client class name in upper snake case, plus `_LOG`) like any other, so a CI job
-that exports it fills the test output with request lines. Set `logging: { level: "off" }` where that
-matters, or pass a `logger` that records its calls when the test is *about* what gets logged.
+`{API}_LOG` (the API's name in upper snake case, plus `_LOG`, as the getting-started skill's identity
+table names it) like any other, so a CI job that exports it fills the test output with request lines.
+Set `logging: { level: "off" }` where that matters, or pass a `logger` that records its calls when the
+test is *about* what gets logged.
 
-`Response` is global on Node 18+. Credentials can be dummy values, or omitted entirely — nothing
-validates them when the transport is stubbed, unless the test is *about* the credential.
+`Response` is global on Node 18+. **Set every credential the tested operations need, to dummy
+values.** Nothing checks them when the transport is stubbed, but one left out is refused with
+`AuthError` before the stub sees the request — and is first read from the SDK's environment
+variables, so a stray variable on a developer machine or in CI would put a real credential into a unit
+test, or change which alternative an OR requirement sends.
 
 **Fake `fetch`, not the client.** A hand-rolled double of `{Api}Client` or a resource class (which you
 cannot construct — **typescript-calling-endpoints**) cannot catch the mistakes that actually happen — a
@@ -263,20 +267,26 @@ it("sends the right request", async () => {
   carries a generated boundary, so match it as a prefix, never with `toBe`. Compare a file part by its
   contents, `await new Response(form.get("{field}")).text()`: one sent without a file name may come
   back as a string or a `File`.
-- **A list-valued query or form parameter has a per-parameter wire style.** Its `StyledParam` in
-  `src/resources/{resource}.ts` carries a `style`: `plain` (the default —
+- **A list- or object-valued query or form parameter has a per-parameter wire style.** Its
+  `StyledParam` in `src/resources/{resource}.ts` carries a `style`: `plain` (the default —
   `name=a&name=b`), `indexed` (`name[0]=a`, percent-encoded in the raw URL as `name%5B0%5D=a`),
-  `unindexed` (`name[]=a`), or `csv` / `tsv` / `psv` (one joined value). Read it before asserting:
+  `unindexed` (`name[]=a`), or `csv` / `ssv` / `tsv` / `psv` (one value, joined on a comma, a space,
+  a tab or a pipe). An entry written with **no `name`** is a spread: each property of its object is
+  sent as a top-level key. Read the entry before asserting:
 
   ```ts
   expect(url.searchParams.getAll("{name}")).toEqual(["a", "b"]);   // plain — get() returns only the FIRST
   expect(url.searchParams.get("{name}[0]")).toBe("a");             // indexed
   expect(url.searchParams.getAll("{name}[]")).toEqual(["a", "b"]); // unindexed
   expect(url.searchParams.get("{name}")).toBe("a,b");              // csv
+  expect(url.searchParams.get("{name}")).toBe("a b");              // ssv
+  expect(url.searchParams.get("{property}")).toBe("a");            // no name — each property is its own key
   ```
 
-  Object-valued parameters flatten to `key[sub]=value`. Path and header arrays are not configurable —
-  both fold to one comma-separated value.
+  An object-valued parameter with no style flattens to `key[sub]=value`. Under `csv`, `ssv` or `psv`
+  it is one value holding its keys and values in turn (`R,100,G,200`), and in an entry with no name
+  each property is a key of its own. An empty array or object sends no key under any style. Path and
+  header arrays are not configurable — both fold to one comma-separated value.
 - The expected verb and route are the operation's **Wire** bullet in `map/operations/{resource}.md`,
   and the channel each field travels on is its **Fields** table. Take them from there — a field's
   channel is not derivable from its name.
@@ -289,6 +299,45 @@ Worth asserting once, somewhere, because they are silent when wrong:
 - **An encode failure never reaches your fake** — a bad body and an `undefined` path parameter alike
   reject with `EncodeError` and leave `stub.calls` **empty**; assert that in those tests.
 - **`retry.timeout` never rides the request**; the fake sees it only as the `Request`'s `signal`.
+
+## Test a paged operation
+
+A paged operation sends one request per page, so queue one response per page and let the walk run.
+`retry: { maxRetries: 0 }` keeps it to one request per page, and a queue that runs out is the signal
+that a walk did not stop where you expected:
+
+```ts
+it("walks every page", async () => {
+  const { client, stub } = clientReturning(
+    jsonResponse(200, { items: [{ id: "1" }, { id: "2" }], nextCursor: "c2" }),
+    jsonResponse(200, { items: [{ id: "3" }], nextCursor: null }),
+  );
+
+  const ids: string[] = [];
+  for await (const item of client.{resource}.{operation}({ limit: 2 })) ids.push(item.id);
+
+  expect(ids).toEqual(["1", "2", "3"]);
+  expect(stub.calls).toHaveLength(2);
+  expect(stub.calls[1]!.url.searchParams.get("cursor")).toBe("c2");   // the SDK advanced the state
+});
+```
+
+Stub the stop signal the operation's strategy reads — a `null` or absent next cursor, a `hasMore` of
+`false`, a page shorter than its `limit`, or an empty page — in **wire shape**, like any other body;
+the operation's **Returns** bullet names the strategy and the condition that ends its walk. A `Link`-header
+strategy reads the `Link` response header, and the SDK follows a link only on the client's own origin:
+
+```ts
+new Response(JSON.stringify(body), {
+  status: 200,
+  headers: { Link: '<{baseUrl}/{path}?cursor=c2>; rel="next"' },   // the base URL the client was built with
+})
+```
+
+A failed page is tested like any failed call: queue an error status in the position of the page that
+fails, and the walk throws `ApiError` (or the operation's own subclass) after yielding the pages before
+it. Nothing is sent until a loop starts, so a test that calls the operation and never iterates asserts
+that `stub.calls` is empty.
 
 ## Cover the failures that are not an `ApiError`
 
@@ -303,6 +352,7 @@ reachable from the fake, which makes these paths genuinely testable rather than 
 | `kind: "decode"` | return a body that violates the schema (wrong type, bad date, a non-empty `200` where `undefined` is expected) |
 | `kind: "encode"` | pass a request value its schema refuses — nothing reaches the fake |
 | `kind: "auth"` | answer the **token** request with an error status (see below) |
+| `kind: "pagination"` | answer a page of a `Link`-strategy walk with a next link on another origin — a `Link` header naming a host that is not the client's base URL |
 
 ```ts
 import { {Api}Error } from "{package-name}";
@@ -417,11 +467,11 @@ Or bypass acquisition entirely with a stub token strategy — a supported extens
 ```ts
 const stubStrategy = {                     // keep it a variable: inline, tryRefreshToken is a type error on the other grants
   getToken: async () => ({ accessToken: "T", tokenType: "Bearer" }),
-  tryRefreshToken: async () => null,       // the authorization-code grant requires it
+  tryRefreshToken: async () => null,       // the password and authorization-code grants require it
 };
 
 const client = new {Api}Client({
-  {scheme}: { clientId: "id", clientSecret: "secret" },   // still required — the scheme is off without it
+  {scheme}: { clientId: "id", clientSecret: "secret" },   // still required — without it the call is refused
   {scheme}Strategy: stubStrategy,
   fetch: stub.fetch,
 });
@@ -520,8 +570,9 @@ unless you mean to.
   `Response` needs no `content-type` header; setting one is harmless documentation. What matters is
   that the body parses and satisfies the schema. A binary response is the exception: its result
   reports `content-type` and the `content-disposition` file name, so stub them when your code reads them.
-- A stubbed `401` invalidates the cached OAuth token, so the *next* call in the same test fetches a new
-  one — queue another `tokenResponse()` for it.
+- A stubbed `401` on an OAuth 2 call drops the cached token, and the SDK sends the call once more
+  with a fresh one — so after the `401`, queue another `tokenResponse()` and the response the re-send
+  should get.
 - **Testing the retry policy itself**: drop `maxRetries: 0`, queue one response per attempt (a queue
   that runs out throws, and the loop retries that as a connection failure), pass `delay: 0`, and count
   requests:

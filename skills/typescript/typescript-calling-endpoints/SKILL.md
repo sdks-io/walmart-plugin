@@ -1,11 +1,12 @@
 ---
 name: typescript-calling-endpoints
-description: Load before writing the first call to an APIMatic-generated TypeScript SDK operation, or when an operation's request shape or return type is unclear — the one flat request object, required, optional, defaulted and SDK-fixed fields, request bodies and file uploads, binary responses, reading an `ApiPromise` or `.asApiResult()`, and per-call retry and cancellation.
+description: Load before writing the first call to an APIMatic-generated TypeScript SDK operation, or when an operation's request shape or return type is unclear — the one flat request object, required, optional, defaulted and SDK-fixed fields, request bodies and file uploads, binary responses, reading an `ApiPromise` or `.asApiResult()`, the `Pageable` walk a paged operation returns, and per-call retry and cancellation.
 ---
 
 # Calling endpoints on an APIMatic TypeScript SDK
 
-Operations are **methods returning `ApiPromise`** on the client. Most are **grouped under a resource
+Operations are **methods returning `ApiPromise`** on the client — or `Pageable`, for an operation the
+API pages (see [A paged operation](#a-paged-operation)). Most are **grouped under a resource
 getter** and called `client.{resource}.{operation}(...)`; an operation with no resource group sits
 **directly on the client**, called `client.{operation}(...)`, and an SDK may have no resource level at
 all. Take the getter, the exact operation name and its signature from the SDK map, never from memory —
@@ -42,8 +43,9 @@ Every operation has the same shape, with no positional overload and no sync vari
 {operation}(request: {Resource}.{Operation}Request, options?: RequestOptions): ApiPromise<T, E>
 ```
 
-- **There is exactly one request parameter**, and it is **not optional** — even when every field on it
-  is. An all-optional request still needs `{}` passed explicitly.
+- **There is exactly one request parameter.** It is required when any field on it is. When every field
+  is optional it defaults to `{}`, so the call may leave it out — `{operation}()` sends what
+  `{operation}({})` sends.
 - **`options?: RequestOptions` is on every operation**, always last — see
   [Cancellation and per-call retry](#cancellation-and-per-call-retry).
 - **An operation whose every value is fixed takes no request parameter** and has no request type;
@@ -56,6 +58,8 @@ Every operation has the same shape, with no positional overload and no sync vari
   ```
 - Requiredness, defaults, whether there is a body, and the return type all vary per operation — read
   each from its map entry.
+- A paged operation returns `Pageable<TPage, TItem, E>` in place of `ApiPromise`, and its **Returns**
+  bullet names the paging strategy and what ends the walk.
 
 ## The request object is flat and channel-blind
 
@@ -148,11 +152,18 @@ and the response is the one that default asked for — a verbosity switch defaul
 section. Read the `Default` column **before** concluding the API dropped data — it was never
 requested.
 
-### Every value is validated before anything is sent
+### Every value is shape-checked before anything is sent
 
 Each field is schema-encoded on the way out: a wrong type or a malformed format (a bad date string,
 say) rejects with an `EncodeError` — its `cause` the `SchemaError` naming the field — and **nothing is
 sent** (**typescript-error-handling**).
+
+A value constraint the spec declares — `minLength`, `pattern`, `minimum`, `uniqueItems`, a checked
+`format` such as `email` — is **not** applied by the operation, so a value that breaks one is sent as
+built and refused, if at all, by the service. Whether `{model}Schema.validate(body)` checks it first,
+and whether an operation exports a `{Group}.{operation}RequestSchema` to `validate` the request object
+against, is stated in **typescript-models** (*Checking a value before you send it*). Either `validate`
+returns `{ success: true }` or `{ success: false, message }` with every failing field named.
 
 ## Enums
 
@@ -225,21 +236,56 @@ The operation's own **Returns** bullet names `T`, which can differ between sibli
 - **A model type** — a JSON body decoded through its schema. The **Type sources** table names the file
   under `src/models/` where you read its shape.
 - **A primitive** — a `text/plain` body.
-- **`undefined`** — no body; a non-empty one rejects with `DecodeError`. Resolving *is* the success
+- **`undefined`** — no body; one the server sends anyway is discarded. Resolving *is* the success
   signal: do not test the value, re-read the resulting state with a separate call if you need it, and
   use `.asApiResult()` to tell a `200` from a `204`.
 - **`EventStream<T>`** — a `text/event-stream` body. The call resolves at the response headers with
-  nothing read, and `for await` over the stream yields each event's decoded `data` as a `T`; the
-  stream holds its connection until the loop ends or you `close()` it. Load
-  **typescript-event-streams** before you write the loop.
+  nothing read, and `for await` over the stream yields each event's decoded `data` as a `T`, or the
+  whole event as `{ event, data }` where the spec types it; the stream holds its connection until the
+  loop ends or you `close()` it. Load **typescript-event-streams** before you write the loop.
+
+### A paged operation
+
+An operation the API pages returns **`Pageable<TPage, TItem, E>`** instead of `ApiPromise`. The
+**Signature** bullet shows it, and the **Returns** bullet names the strategy and what ends the walk.
+Nothing is sent when you call it: the walk is lazy, the first page goes out when a loop starts, and
+each new loop starts again from the first page.
+
+```ts
+// Items, across every page — the SDK fetches the next page as the previous one runs out:
+for await (const item of client.{resource}.{operation}({ /* ... */ })) {
+  process(item);
+}
+
+// Pages, when you need the page's own members (a total, a cursor, a link):
+for await (const page of client.{resource}.{operation}({ /* ... */ }).pages()) {
+  process(page.{items});
+}
+
+// The result form — an error status as a value instead of a throw:
+for await (const result of client.{resource}.{operation}({ /* ... */ }).asApiResult().pages()) {
+  if (!result.ok) break;              // the failed page is the last one the walk yields
+}
+```
+
+The request's paging fields (`page`, `offset` or `cursor`, and `limit`) **seed the first page** with
+their declared defaults applied; the SDK advances the page, offset or cursor from there. `options`
+applies to every page the walk sends. Either loop throws `E` at the first error status, and every
+other failure exactly as an awaited call would reject — a `{Api}Error` member, or a caller abort's
+own `reason`. An item loop over `.asApiResult()` **ends silently** at an error status, so use
+`.pages()` on the result form when the distinction matters. **Every walk needs a bound of your
+own** — a page cap, an item cap or a deadline; **typescript-configuration-resilience** carries the
+strategies, their stop rules and the bounded shape.
 
 ## Cancellation and per-call retry
 
-`RequestOptions` = `{ signal?: AbortSignal; retry?: RequestRetryOptions; logging?: RequestLoggingOptions }`
+`RequestOptions` = `{ signal?: AbortSignal; retry?: RequestRetryOptions; logging?: RequestLoggingOptions; hooks?: HookOptions }`
 is the entire per-call surface. `retry` overrides `maxRetries`, `timeout` and `statusCodesToRetry` for
-this call, field by field — a field you leave out keeps the client's value — and `logging` takes only a
-`level`. Headers, base URL, auth and the other retry and logging fields are client-level only
-(**typescript-client-initialization**, **typescript-configuration-resilience**).
+this call, field by field — a field you leave out keeps the client's value — `logging` takes only a
+`level`, and `hooks` adds this call's `beforeRequest` and `afterResponse` functions after the client's.
+A header for one call goes in its `beforeRequest` hook; base URL, auth and the other retry and logging
+fields are client-level only (**typescript-client-initialization**,
+**typescript-configuration-resilience**).
 
 ```ts
 await client.{resource}.{operation}({ /* ... */ }, { retry: { maxRetries: 0 } });    // one attempt
@@ -293,9 +339,11 @@ const all = await mapLimit(ids, 10, (id) => client.{resource}.{operation}({ id }
 Note that `Promise.all` rejects on the first failure and leaves the rest of the batch running
 unobserved; `Promise.allSettled` is usually what you want when partial success is acceptable.
 
-Nothing is paginated. The one `for await` form is over an `EventStream`, which only an operation
-whose **Returns** bullet reads `EventStream<T>` hands back (**typescript-event-streams**). If an
-operation returns a page, advance its page or cursor field yourself in a loop — see
+A paged operation returns a `Pageable`: `for await` it and the SDK fetches the pages one at a time —
+see [A paged operation](#a-paged-operation). The only other `for await` form is over an
+`EventStream`, which only an operation whose **Returns** bullet reads `EventStream<T>` hands back
+(**typescript-event-streams**). A list operation whose **Signature** returns `ApiPromise` is a single
+call; to page one of those, advance its page or cursor field yourself in a loop — see
 **typescript-configuration-resilience**.
 
 ## Worked example — a list/GET call
@@ -333,7 +381,8 @@ if (!outcome.ok) {
 
 > This operation's success body is a model that nests its list under a member, so you read that member
 > and then iterate. Another operation may return the array directly, or a primitive, or `undefined`.
-> Check its **Returns** bullet.
+> Check its **Returns** bullet — and when its **Signature** returns `Pageable`, it is walked with
+> `for await` rather than awaited (see [A paged operation](#a-paged-operation)).
 
 ## Next
 

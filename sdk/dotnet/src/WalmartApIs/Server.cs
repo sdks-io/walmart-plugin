@@ -1,0 +1,24 @@
+using WalmartApIs.Core.Models;
+using WalmartApIs.Servers;
+
+namespace WalmartApIs;
+
+public class Server
+{
+    private readonly ServerEnvironment _environment;
+    private readonly ServerOptions _options;
+
+    internal Server(ServerEnvironment environment, ServerOptions options)
+    {
+        _environment = environment;
+        _options = options;
+    }
+
+    internal UrlTemplate Default(string path) => _options.Default.Resolve(_environment, path);
+    internal UrlTemplate Secondary(string path) => _options.Secondary.Resolve(_environment, path);
+    internal UrlTemplate AuthServer(string path) => _options.AuthServer.Resolve(_environment, path);
+    internal UrlTemplate DefaultCatalogItems(string path) => _options.DefaultCatalogItems.Resolve(_environment, path);
+    internal UrlTemplate SecondaryCatalogItems(string path) =>
+        _options.SecondaryCatalogItems.Resolve(_environment, path);
+    internal UrlTemplate AccessTokenServer(string path) => _options.AccessTokenServer.Resolve(_environment, path);
+}

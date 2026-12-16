@@ -30,7 +30,7 @@ the stub until something reads it:
 import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from {root_package}.core import HttpRequest, HttpResponse
+from {root_package}.core import HttpMethod, HttpRequest, HttpResponse
 
 @dataclass
 class StubResponse:
@@ -39,6 +39,7 @@ class StubResponse:
     status_code: int = 200
     headers: Mapping[str, str] = field(default_factory=dict)
     chunks: list[bytes] = field(default_factory=list)
+    method: HttpMethod = "GET"   # what a streamed payload names in its errors, with url
     url: str = "https://api.test/resource"
     closed: bool = False
 
@@ -136,7 +137,7 @@ from {root_package}.core import OAuthTokenRefreshable
 class StubTokenSource:        # TokenSource and RefreshableTokenSource
     def fetch(self, credentials: {Credentials}) -> OAuthTokenRefreshable:
         return OAuthTokenRefreshable(access_token="t", token_type="Bearer")
-    def refresh(self, credentials: {Credentials}, refresh_token: str) -> None: ...  # authorization code needs it
+    def refresh(self, credentials: {Credentials}, refresh_token: str) -> None: ...  # authorization code and password need it
 
 class AsyncStubTokenSource:   # AsyncTokenSource and AsyncRefreshableTokenSource
     async def fetch(self, credentials: {Credentials}) -> OAuthTokenRefreshable:
@@ -153,7 +154,8 @@ client = {Api}Client(
 The token is **cached on the scheme**, so only the first call fetches one: a test making two calls
 against one client sees three requests, not four. Forgetting the token request is the most common way
 a first test fails confusingly — the operation's decoder is handed the token body, and you get a
-`ValidationError` about your payload rather than anything mentioning auth. The tests below queue only
+`ResponseDecodeError` (a `ValidationError` about your payload on `__cause__`) rather than anything
+mentioning auth. The tests below queue only
 the operation's response; for OAuth where the SDK fetches the token itself, put `token_response()` first
 (except in the bad-credentials test).
 
@@ -244,14 +246,15 @@ Test in this mode when your code reads a header on the *success* path.
 actually change:
 
 ```python
+import json
 from {root_package}.core import JsonBody
 
 req = transport.last_request
 assert req.method == "POST"
 assert req.url.endswith("/{expected/path}")
 assert "{query_param}=..." in req.url                    # query is part of the URL string
-assert isinstance(req.body, JsonBody) and isinstance(req.body.value, dict)   # narrow before indexing
-assert req.body.value["{wire_field}"] == "..."           # JsonBody carries the dumped payload
+assert isinstance(req.body, JsonBody)                    # narrow before reading
+assert json.loads(req.body.content)["{wire_field}"] == "..."   # JsonBody carries the wire bytes
 assert req.headers["authorization"] == "Bearer t"        # lowercase key — see below
 assert req.headers["{header}"] == "..."                  # a real default reached the wire
 ```
@@ -261,18 +264,21 @@ scheme's and your own `extra_headers` — so assert `req.headers["authorization"
 `req.headers["Authorization"]` is a `KeyError`.
 
 **The body is already serialized by the time a transport sees it.** `req.body` is one of `JsonBody`
-(`.value`, the dumped JSON-safe object), `FormBody` (`.fields`), `MultipartBody` (`.parts`, an
-ordered sequence of `MultipartText` and `MultipartFile` — **not** a `.fields`/`.files` pair, and a
-file part's `content` is the unread descriptor you passed, never bytes), `BinaryBody`
-(`.content`, `.media_type`) or `TextBody` (`.text`, `.media_type`, `.charset`). Assert on the dumped
-value directly rather than re-parsing bytes, and expect **wire aliases**: a member whose Python name
-differs from its JSON name is under the JSON name (`python-models`).
+(`.content`, the compact UTF-8 JSON bytes, and `.media_type`), `FormBody` (`.content`, the
+url-encoded bytes), `MultipartBody` (`.parts`, an ordered sequence of `MultipartText` and
+`MultipartFile` — **not** a `.fields`/`.files` pair; a text part's `.content` is its UTF-8 bytes, and a
+file part's `.content` is the unread descriptor you passed, never bytes), `BinaryBody`
+(`.content`, `.media_type`) or `TextBody` (`.content`, `.media_type`, `.charset`). Parse the JSON bytes
+with `json.loads` and assert on the result — there is no dumped object to read — and expect **wire
+aliases**: a member whose Python name differs from its JSON name is under the JSON name
+(`python-models`).
 
-**A list-valued query or form parameter has a per-parameter wire format** — the `SerializationFormat`
-on its `Param` in `apis/{controller}.py`: `indexed` (`name[0]=a&name[1]=b`, URL-encoded as
-`name%5B0%5D=a`), `unindexed` (`name[]=a&name[]=b`), `plain` (`name=a&name=b`), or `csv` / `tsv` /
-`psv` (`name=a,b`). Read it before asserting on `req.url`; `"name=a" in req.url` is the assertion that
-fails against an indexed parameter. Path and header arrays always fold to one comma-separated value.
+**A list-valued query parameter has a per-parameter wire format** — the `style` keyword on its
+`param[...]` in `apis/{controller}.py`. With none it is `plain` (`name=a&name=b`); `style="csv"`,
+`"ssv"` or `"psv"` joins the members on a comma, an encoded space or an encoded pipe (`name=a,b`,
+`name=a%20b`, `name=a%7Cb`). Read it before asserting on `req.url`; `"name=a&name=b" in req.url` is
+the assertion that fails against a joined parameter. Path and header arrays always fold to one
+comma-separated value.
 
 Worth asserting once, somewhere, because they are silent when wrong:
 
@@ -292,8 +298,9 @@ Worth asserting once, somewhere, because they are silent when wrong:
 Three failure kinds never match `except ApiError` (`python-error-handling`); each is cheap to
 simulate.
 
-**A decode failure** raises `pydantic.ValidationError` (or a plain `ValueError` for a non-JSON body) in
-both response modes — `with_raw_response` does **not** turn it into a `Failure`:
+**A decode failure** raises `ResponseDecodeError` (pydantic's `ValidationError`, or a plain `ValueError`
+for a non-JSON body, on `__cause__`) in both response modes — `with_raw_response` does **not** turn it
+into a `Failure`:
 
 ```python
 def test_unreadable_success_body_is_not_reported_as_failure():
@@ -317,28 +324,35 @@ def test_truncated_success_body_is_not_reported_as_success():
     assert "/{expected/path}" in transport.last_request.url   # the operation, not the token
 ```
 
-**A transport failure**, which arrives as the HTTP library's own exception, unwrapped — have the stub
-answer any token response you queue, then raise on the operation's request:
+**A connection failure**, which arrives as `SdkConnectionError` with the HTTP library's exception on
+`__cause__`. A transport owes that shape, so the stub raises it too: answer any token response you
+queue, then raise on the operation's request:
 
 ```python
-class RaisingTransport(StubTransport):
-    """Answers the queued responses, then raises `error` on the next send."""
+import httpx2
+from {root_package}.core import SdkConnectionError, SdkTimeoutError, safe_url
 
-    def __init__(self, error: Exception, *responses: StubResponse) -> None:
+class RaisingTransport(StubTransport):
+    """Answers the queued responses, then raises the family's exception for `cause` on the next send."""
+
+    def __init__(self, cause: httpx2.TransportError, *responses: StubResponse) -> None:
         super().__init__(*responses)
-        self._error = error
+        self._cause = cause
 
     def send(self, request: HttpRequest) -> HttpResponse:
         if self._responses:                        # a queued token response, if any
             return super().send(request)
         self.requests.append(request)
-        raise self._error
+        method, url = request.method, safe_url(request.url)
+        if isinstance(self._cause, httpx2.TimeoutException):
+            raise SdkTimeoutError(f"{method} {url} timed out", method=method, url=url, timeout=5.0) from self._cause
+        raise SdkConnectionError(f"{method} {url} could not be sent: {self._cause}", method=method, url=url) from self._cause
 
 
-def client_raising(error: Exception, *responses: StubResponse) -> tuple[{Api}Client, RaisingTransport]:
+def client_raising(cause: httpx2.TransportError, *responses: StubResponse) -> tuple[{Api}Client, RaisingTransport]:
     # Pass token_response() only for OAuth where the SDK fetches the token itself (no
     # {scheme}_token_source); never for bearer, API key or basic auth.
-    transport = RaisingTransport(error, *responses)
+    transport = RaisingTransport(cause, *responses)
     return {Api}Client(custom_http_client=transport, retry_options=0, {scheme}=...), transport
 
 
@@ -363,8 +377,8 @@ satisfies, cannot tell a never-sent failure from one that may have landed. When 
 token, let the token request through first — a failure *there* means your operation was never sent at
 all.
 
-And the one people forget: **bad credentials**. A failed token fetch raises `ApiError` too, but its
-payload is `OAuthProviderError | RawError` — *not* the operation's union — and it surfaces out of the
+And the one people forget: **bad credentials**. A failed token fetch raises `AuthSchemeError`, with
+the token endpoint's `ApiError` on `__cause__` (never the operation's), and it surfaces out of the
 operation call. Return an RFC 6749 error body from the **token** request and assert your
 configuration error, not a rejection error:
 
@@ -384,13 +398,14 @@ the response with `aiter_bytes`, `aread` and `aclose`, so queue an `AsyncStubRes
 
 ```python
 from collections.abc import AsyncIterator
-from {root_package}.core import AsyncHttpResponse, HttpRequest
+from {root_package}.core import AsyncHttpResponse, HttpMethod, HttpRequest
 
 @dataclass
 class AsyncStubResponse:
     status_code: int = 200
     headers: Mapping[str, str] = field(default_factory=dict)
     chunks: list[bytes] = field(default_factory=list)
+    method: HttpMethod = "GET"   # what a streamed payload names in its errors, with url
     url: str = "https://api.test/resource"
     closed: bool = False
 
@@ -480,11 +495,13 @@ never gate CI on a third party's uptime unless you mean to.
   `retry_options=0` so one stubbed response is seen exactly once. In a test *about* retrying, set a
   policy with `initial_delay` and `max_jitter` small, queue one response per attempt and count
   `transport.requests`. For the loop to retry a
-  *transport* failure the fake must raise `TransportError` from `{root_package}.core` — a
-  bare `httpx2.ConnectError` bypasses the loop and reaches the test on the first attempt
+  *connection* failure the fake must raise `SdkConnectionError` from `{root_package}.core`, as
+  `RaisingTransport` does — a bare `httpx2.ConnectError` bypasses the loop and reaches the test,
+  unwrapped, on the first attempt
   (`python-configuration-resilience`).
-- A stubbed `401` fails one operation and the *next* call re-fetches a token
-  (`python-authentication`), so queue another `token_response()` for it.
+- A stubbed `401` to an OAuth call makes the SDK fetch a fresh token and re-send the operation once
+  (`python-authentication`), so queue another `token_response()` and a second operation response
+  after it; a stubbed `401` to a Basic, bearer or API-key call is never re-sent.
 - Mocking libraries (`unittest.mock`, `pytest-mock`) work too — the protocol is structural, so a
   `Mock()` with `send` and `close` configured satisfies it. The hand-written stub above gives you
   typed captured requests and ordered responses for free.

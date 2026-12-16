@@ -1,0 +1,12 @@
+# Catalog
+
+## `GET /v4/catalog/items` (`searchCatalogItems`)
+
+- **loud**, limits/-: More than 20 Walmart Item IDs are sent in walmartItemIds → outcome not stated. **Do:** Send at most 20 IDs in walmartItemIds per request. *(spec `spec/walmart-apis.json`; `searchCatalogItems.1`)*
+- **loud**, auth/-: The token lacks the catalog read scope → outcome not stated. **Do:** Request the seller-api:catalog:read scope for the token used to read the catalog. Also: `getCatalogItem`. *(docs `content/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/conventions.md`; `searchCatalogItems.2`)*
+- **silent**, other/-: An operation that takes marketplaceIds (or MarketplaceId) is called → outcome not stated. **Do:** Send in marketplaceIds the same market as the token's tenant (WALMART_US for the US, the only value the definition documents). Also: `getListingsItem`, `putListingsItem`, `patchListingsItem`, `deleteListingsItem`, `searchListingsItems`, `getCatalogItem`, `getItemEligibilityPreview`, `createUploadDestinationForResource`, `getMyFeesEstimates`, `getMyFeesEstimateForItem`, `getMyFeesEstimateForSKU`. *(docs `content/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/conventions.md`; docs `content/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/global-marketplace.md`; spec `spec/walmart-apis.json`; `getListingsItem.1`)*
+
+## `GET /v4/catalog/items/{gtin}` (`getCatalogItem`)
+
+- **loud**, auth/-: The token lacks the catalog read scope → outcome not stated. **Do:** Request the seller-api:catalog:read scope for the token used to read the catalog. Also: `searchCatalogItems`. *(docs `content/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/conventions.md`; `searchCatalogItems.2`)*
+- **silent**, other/-: An operation that takes marketplaceIds (or MarketplaceId) is called → outcome not stated. **Do:** Send in marketplaceIds the same market as the token's tenant (WALMART_US for the US, the only value the definition documents). Also: `getListingsItem`, `putListingsItem`, `patchListingsItem`, `deleteListingsItem`, `searchListingsItems`, `searchCatalogItems`, `getItemEligibilityPreview`, `createUploadDestinationForResource`, `getMyFeesEstimates`, `getMyFeesEstimateForItem`, `getMyFeesEstimateForSKU`. *(docs `content/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/conventions.md`; docs `content/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/global-marketplace.md`; spec `spec/walmart-apis.json`; `getListingsItem.1`)*

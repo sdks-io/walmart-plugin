@@ -57,9 +57,18 @@ static {Api}Client ClientReturning(HttpStatusCode status, string json)
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
     });
-    return new {Api}Client(new HttpClient(handler), new {Api}ClientOptions { /* auth not needed for stubs */ });
+    return new {Api}Client(new HttpClient(handler), new {Api}ClientOptions
+    {
+        {Credential} = "test-token",   // one placeholder per credential the operations under test require
+    });
 }
 ```
+
+**Set every credential the operations under test require, even against a stub.** An unset required
+credential throws `AuthSchemeException` before the stub sees a request. A value set in code also shields
+the test from any `{API}_*` environment variable on the machine — `{API}` being the SDK name in upper snake
+case. For an OAuth2 scheme, see *Test a client with OAuth credentials*: the placeholder makes the stub's
+first request the token `POST`.
 
 ## Test a success path
 
@@ -118,8 +127,9 @@ Assert.Equal(HttpStatusCode.UnprocessableEntity, ex.StatusCode);   // same value
 
 **A body that does not match the model is a third outcome.** A 2xx whose JSON does not fit the response type,
 or an error body that does not fit `{Operation}Error`, throws `ResponseDeserializationException` (see
-`dotnet-error-handling`); its `StatusCode` says which. Lock it down for any operation whose provider is known
-to drift:
+`dotnet-error-handling`); its `StatusCode` says which. A `OneOf` or `AnyOf` response type is the exception: a
+body no variant accepts lands in its Unknown slot (see `dotnet-models`), so assert `TryGetUnknown` there
+instead of a throw. Lock it down for any operation whose provider is known to drift:
 
 ```csharp
 var client = ClientReturning(HttpStatusCode.OK, """{ "{resource}": "not-an-object" }""");
@@ -133,8 +143,8 @@ Assert.Equal(typeof({ReturnType}), ex.TargetType);
 
 ## Test the result-style (`ApiResult`) variant
 
-If the operation has a `{Operation}Result` sibling (see `dotnet-error-handling`), there is nothing to catch —
-assert on the returned `ApiResult<TResponse, TError>`; status and headers are on both outcomes:
+Every operation has an `{Operation}AsResult` sibling (see `dotnet-error-handling`). With it there is nothing to
+catch — assert on the returned `ApiResult<TResponse, TError>`; status and headers are on both outcomes:
 
 ```csharp
 using {RootNamespace}.Core.Models;        // ApiResult<TResponse, TError>
@@ -146,7 +156,7 @@ public async Task ResultVariantReportsFailureWithoutThrowing()
 {
     var client = ClientReturning(HttpStatusCode.UnprocessableEntity, """{ "errors": ["bad input"] }""");
 
-    var result = await client.{ApiGroup}.{Operation}Result(request, cancellationToken: default);
+    var result = await client.{ApiGroup}.{Operation}AsResult(request, cancellationToken: default);
 
     Assert.False(result.TryGetResponse(out _));
     Assert.True(result.TryGetError(out var error));   // 'error' is the same TError as the throwing path
@@ -160,12 +170,12 @@ public async Task ResultVariantReportsFailureWithoutThrowing()
 With OAuth credentials set, the first request your stub sees is the token `POST`. `ClientReturning` answers
 every request alike, so give `StubHandler` a responder that returns queued responses, a token response such as
 `{ "access_token": "t", "token_type": "Bearer" }` first. The token is cached, so two calls make three
-requests. Or keep the credentials set and give `options.{Scheme}TokenStrategy` a stub that returns
-`new OAuthToken { AccessToken = "t", TokenType = "Bearer" }` (for authorization code, an
-`OAuthTokenRefreshable`, with `TryRefreshToken` returning `null`), because a strategy without credentials is
-never used. Either way, an authorization-code client also needs a `PromptForAuthorizationCode` that returns a
-fixed code.
-For a bad-credentials test, answer the token request with a 4xx and assert `AuthSchemeException`.
+requests. An authorization-code client also needs a `PromptForAuthorizationCode` that returns a fixed code.
+A `401` on an authenticated call makes the SDK drop the token, fetch a new one and re-send once, so a stub that
+answers `401` sees a second token request and a second call before the `401` reaches the test.
+For a bad-credentials test, answer the token request with a 4xx and assert `AuthSchemeException`; for a missing
+credential, leave the property unset (and its `{API}_*` environment variable too) and assert
+`AuthSchemeException` before any request reaches the stub.
 
 ## Fake the clock
 
@@ -182,7 +192,11 @@ using Microsoft.Extensions.Time.Testing;   // FakeTimeProvider (Microsoft.Extens
 var clock = new FakeTimeProvider();
 var responses = new Queue<HttpStatusCode>([HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK]);
 var handler = new StubHandler(_ => new HttpResponseMessage(responses.Dequeue()) { Content = new StringContent("{}") });
-var client = new {Api}Client(new HttpClient(handler), new {Api}ClientOptions { TimeProvider = clock });
+var client = new {Api}Client(new HttpClient(handler), new {Api}ClientOptions
+{
+    {Credential} = "test-token",   // as in ClientReturning
+    TimeProvider = clock,
+});
 
 var call = client.{ApiGroup}.{Operation}(request, cancellationToken: default);   // a GET: retryable
 clock.Advance(TimeSpan.FromSeconds(2));                              // past the 1s backoff (+ up to 500ms jitter)
@@ -238,7 +252,7 @@ Because the stub captures `LastRequest`, you can assert method, path, query, hea
 ```csharp
 var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
                                    { Content = new StringContent("{}") });
-var client = new {Api}Client(new HttpClient(handler), new {Api}ClientOptions());
+var client = new {Api}Client(new HttpClient(handler), new {Api}ClientOptions { {Credential} = "test-token" });
 
 await client.{ApiGroup}.{Operation}(request, cancellationToken: default);
 
@@ -259,18 +273,19 @@ Assert.Contains("\"expected_field\"", sentJson);
   stub above. Method, URI and headers on the captured `HttpRequestMessage` survive and can be asserted.
 - Mocking libraries (Moq, NSubstitute) work too — mock `HttpMessageHandler.SendAsync` (it's `protected`,
   so use `Protected()` with Moq). The hand-written stub above avoids that friction.
-- **Retries run before the call returns.** A stubbed `408`/`429`/`500`/`502`/`503`/`504` (not every `5xx`) on
-  `GET`/`HEAD`/`PUT`/`OPTIONS` is retried — stub `503` then `200` and count requests; a `POST` is retried on
-  nothing (see `dotnet-configuration-resilience`). Status and transport faults are separate triggers
-  (`RetryAttempt.Reason` is `RetryReason.Status(...)` or `RetryReason.Failure(...)`), so a `503` stub proves
-  nothing about a connection failure — and the one-send `POST` is worth a test, since widening
-  `HttpMethodsToRetry` silently removes it. A thrown `HttpRequestException` surfaces as
+- **Retries run before the call returns.** A stubbed `408`/`425`/`429`/`500`/`502`/`503`/`504` (not every
+  `5xx`) on `GET`/`HEAD`/`PUT`/`DELETE`/`OPTIONS` is retried — stub `503` then `200` and count requests. A
+  `POST` or `PATCH` is retried only on `408`/`425`/`429`/`503`, and an OAuth2 `401` is re-sent once on every
+  method (see `dotnet-configuration-resilience`). Status and transport faults are separate triggers, so a `503`
+  stub proves nothing about a connection failure — and the one-send `POST` on a `500` or a connection failure
+  is worth a test, since adding `HttpMethod.Post` to `IdempotentMethods` silently removes it. To test one call
+  without retries, pass `new RequestOptions { MaxRetries = 0 }`. A thrown `HttpRequestException` surfaces as
   `SdkConnectionException` with the raw exception as `InnerException`, and an exhausted per-attempt timeout
   as `SdkTimeoutException`:
   ```csharp
   // Transport fault: the stub throws instead of answering, then we count what the server actually received.
   var handler = new StubHandler(_ => throw new HttpRequestException("connection reset"));
-  var client = new {Api}Client(new HttpClient(handler), new {Api}ClientOptions());
+  var client = new {Api}Client(new HttpClient(handler), new {Api}ClientOptions { {Credential} = "test-token" });
 
   var ex = await Assert.ThrowsAsync<SdkConnectionException>(
       () => client.{ApiGroup}.{Operation}(request, cancellationToken: default));
@@ -280,13 +295,15 @@ Assert.Contains("\"expected_field\"", sentJson);
   ```
 - **Your own cancellation surfaces as `OperationCanceledException`**, never an `SdkException` — assert the
   framework type, and expect a `catch (SdkException)` in the code under test *not* to fire.
-- For DI-based code, the SDK's `Add{Api}Client` resolves the **default (unnamed)** `IHttpClientFactory`
-  client, so register your stub on that one, then resolve `{Api}Client` from the provider:
+- For DI-based code, the SDK's `Add{Api}Client` returns the `IHttpClientBuilder` of its own named client, so
+  chain your stub onto it, then resolve `{Api}Client` from the provider:
   ```csharp
-  services.Add{Api}Client(o => { /* ... */ });
-  services.AddHttpClient(Options.DefaultName).ConfigurePrimaryHttpMessageHandler(() => stubHandler);
+  services.Add{Api}Client(o => { /* ... */ })
+      .ConfigurePrimaryHttpMessageHandler(() => stubHandler);
   var client = services.BuildServiceProvider().GetRequiredService<{Api}Client>();
   ```
+  When the code under test calls `Add{Api}Client` itself, reach the same client by its name after that call:
+  `services.AddHttpClient({RootNamespace}.ServiceCollectionExtensions.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => stubHandler)`.
 - To look up an operation's signature, its request type, or a `{Operation}Error`'s accessor names, take them
   from the contract sheet (grounded from the SDK map/source) — not a decompiled or
   reflected view of the installed package, and not memory.

@@ -173,8 +173,8 @@ Both iterators take a `chunk_size`, defaulting to 64 KiB.
 - **The head has already arrived**, so `headers`, `media_type`, `content_length` and `filename` are
   readable before you read a byte. `filename` is the server's suggestion and may be `None`.
 - **`request_options={"timeout": ...}` bounds each read of the body**, not the call as a whole, so a
-  stalled download raises rather than hanging.
-- **A transport failure mid-download raises out of the *read*, not out of the call.** The call already
+  stalled download raises `SdkTimeoutError` rather than hanging.
+- **A connection failure mid-download raises `SdkConnectionError` out of the *read*, not out of the call.** The call already
   returned successfully — only the head had arrived — so a `try` wrapped around the call alone catches
   nothing. Put the boundary around the consuming code (`python-error-handling`).
 

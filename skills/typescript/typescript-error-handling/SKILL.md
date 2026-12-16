@@ -11,7 +11,7 @@ description: Load before writing a try/catch around an APIMatic-generated TypeSc
 > `map/operations/{resource}.md` and **apply only the guidance that matches**.
 
 Operations are **throw-based** (for a non-throwing alternative, see **The non-throwing form** below),
-and every **operational** failure belongs to **one family**: `{Api}Error`, a union over six leaves.
+and every **operational** failure belongs to **one family**: `{Api}Error`, a union over seven leaves.
 One `instanceof {Api}Error` sees all of them, and `err.kind` says which one it is. Four throwables sit
 **outside** the family — a configuration fault, a codec called directly, a bug, and a caller abort —
 so a `catch` that tests the family has to rethrow whatever is left.
@@ -38,6 +38,9 @@ try {
       case "auth":
         // No response was produced — err.kind says which.
         break;
+      case "pagination":
+        // A paged walk could not follow the next link the API sent — the pages before it were delivered.
+        break;
     }
   } else {
     throw err;   // outside the family: an abort's reason, a configuration fault, or a bug
@@ -55,11 +58,11 @@ Everything below comes from **the package root** — deep imports do not resolve
 
 | import | what it is |
 | --- | --- |
-| `{Api}Error` | the whole family — a type **and** a value. The type is the union of the six leaves; the value is the abstract class they all extend, so `instanceof` and `err.kind` select the same set. It cannot be constructed or extended. Its real name — usually the API name plus `Error` — is on the `CoreError as …Error` line in `src/index.ts`; `CoreError` itself is not exported |
+| `{Api}Error` | the whole family — a type **and** a value. The type is the union of the seven leaves; the value is the abstract class they all extend, so `instanceof` and `err.kind` select the same set. It cannot be constructed or extended. Its real name — usually the API name plus `Error` — is on the `CoreError as …Error` line in `src/index.ts`; `CoreError` itself is not exported |
 | `ResponseError` | the part of the family the server answered on — `ApiError \| DecodeError`, the two that carry `status` and `headers`. A type and a value, like `{Api}Error` |
 | `ApiError` | `kind: "api"` — the API answered with an error status. The base every operation without declared error bodies rejects with, and the class every per-operation error extends |
 | `{Resource}.{Operation}Error` | the generated `ApiError` subclass for an operation that declares error bodies, on the **resource class's merged namespace** — not a free-standing export |
-| `DecodeError` `EncodeError` `ConnectionError` `TimeoutError` `AuthError` | the other five leaves |
+| `DecodeError` `EncodeError` `ConnectionError` `TimeoutError` `AuthError` `PaginationError` | the other six leaves |
 | `ConfigurationError` `SchemaError` | outside the family: a constructor fault, and a codec called directly |
 | `type ErrorKind` `Declared` `Undeclared` `HttpMethod` | type-only helpers, if you name them in your own signatures |
 
@@ -75,6 +78,7 @@ Everything below comes from **the package root** — deep imports do not resolve
 | `"connection"` | `ConnectionError` | `fetch` rejected before a response line arrived | — |
 | `"timeout"` | `TimeoutError` | an attempt ran out its `retry.timeout`, and no retry was left | `timeout` — the budget that ran out |
 | `"auth"` | `AuthError` | a credential could not be **obtained** | — |
+| `"pagination"` | `PaginationError` | a paged walk could not follow the next link the API sent — it was not a URL, or it named another origin | — |
 
 Every one carries `kind`, `method`, `uri`, `message` and, where there was an underlying failure,
 `cause`. `uri` is the absolute URL the call dialled, with the server variables expanded and the path
@@ -300,17 +304,19 @@ a bug in your code (a wrong type, a bad date format), not an API failure. Never 
 let a production ladder quietly absorb it — it should fail loudly in development. Its `cause` is the
 `SchemaError` that rejected the value, and that error's `message` names the field.
 
-## `"auth"` — a credential could not be obtained
+## `"auth"` — a credential is not configured, or could not be obtained
 
-**`AuthError` is about obtaining a credential, not about being refused one.** A 401 *from the API* is
-an `ApiError` like any other status, so one `catch` arm cannot absorb the other.
+**`AuthError` is about having and obtaining a credential, not about being refused one.** A 401 *from
+the API* is an `ApiError` like any other status, so one `catch` arm cannot absorb the other.
 
-A 401 from the API also invalidates the scheme's cached credential, so the **next** call re-acquires
-(**typescript-authentication**). A single `401` is therefore not a permanent credential failure: do not
-tear down the client or alert on one.
+On an operation authenticated through an OAuth 2 grant, a 401 from the API drops the token that call
+carried and the SDK sends the call once more with a fresh one (**typescript-authentication**). So the
+`ApiError` you catch there is a second 401, after a fresh token: the credential itself was refused.
 
-`AuthError` means the token grant failed, every configured branch of an alternatives requirement
-failed, PKCE was disabled without a client secret, or your own authorization-code prompt rejected. Its
+`AuthError` means a credential the operation requires is not configured — its message names the
+option to set, and nothing was sent — or the token grant failed, a credential function returned
+nothing, every configured branch of an alternatives requirement failed, PKCE was disabled without a
+client secret, or your own authorization-code prompt rejected. Its
 `method` and `uri` name **the operation you called**, not the token endpoint. When the grant failed,
 **`.cause` is the token endpoint's own `ApiError`** — that is where the token endpoint's status and
 body are, and the only place a "bad client credentials" diagnosis can be read. Never log an `AuthError`
@@ -327,6 +333,17 @@ the order tried. An abort or a timeout escapes immediately rather than being col
 construction.** The token is acquired lazily, before the request exists, so an auth misconfiguration
 rejects whichever operation ran first — reading like a problem with that operation — and rejects in
 `.asApiResult()` mode too. Check it early in your ladder.
+
+## `"pagination"` — a next link could not be followed
+
+Raised from inside a paged walk, **between two pages**: the page that carried the link has already been
+delivered, and a loop that stops after it never sees this. A `Link` strategy follows a link only when it
+resolves, against the URL of the page that carried it, to the same scheme, host and port as the API, so
+no credential ever leaves the API. A link to another origin is refused, and so is one that is not a
+URL. For a link to another origin, `err.uri` names the call that was refused; for a link that is not a
+URL there is no such call, so `err.uri` names the page that carried it and `err.cause` holds the
+platform's parse failure. It is a `{Api}Error`, so the ladder at the top already catches it; the
+offset, page-number and cursor strategies never raise it.
 
 ## A missing field is not an error — it is `undefined`
 
@@ -389,6 +406,12 @@ any `.then()`** (**typescript-calling-endpoints**).
 ⚠ **Every failure other than an error status still rejects** — a `DecodeError` (on a `2xx` body or on
 a **declared error arm**), a failed token acquisition and a caller abort included — so keep the
 `try`/`catch` around `.asApiResult()`.
+
+**On a paged operation**, `.asApiResult()` is called on the walk and returns `PageableApiResult`: its
+`.pages()` yields one `ApiResult` per page, and a failed page is the **last** element it yields; its
+item loop ends silently at an error status and contributes no items for it, so an item loop that ends
+cannot tell the last page from a failed one. Everything the single-call form still throws, the walk
+still throws too, with `PaginationError` beside them.
 
 ## Transport failures, and guarding every call site
 
@@ -534,7 +557,7 @@ if (typeof err === "object" && err !== null && "kind" in err && "uri" in err) { 
 
 - **The SDK logs a failure only when its logging is on**, which it is not by default
   (**typescript-configuration-resilience**) — log what your own code decided in your `catch`.
-- **A missing credential is not an error**: the call goes out without it and the API answers `401`
+- **A missing credential is an `AuthError`**, raised before the send and naming the option to set
   (**typescript-authentication**).
 - **SDK errors do not survive a worker or process boundary intact.** `structuredClone` and
   `postMessage` reduce an `Error` subclass to a plain `Error` — `name`, `message` and `cause` survive;

@@ -209,8 +209,9 @@ for page in client.{group}.{operation}(...).iter_pages():
 - **Errors raise from the loop, not the call** — so a `try` around the call alone catches nothing.
   `python-error-handling` has the detail.
 - **The raw peer's pages are results.** `client.{group}.with_raw_response.{operation}(...)` returns
-  `Paginator[ApiResult[Page, E], Item]`: its items still raise, but `iter_pages()` yields one
-  `Success` or `Failure` per page and never raises for an API error.
+  `Paginator[ApiResult[Page, E], Item]` and never raises for an API error: iterating it for items
+  yields the items of every successful page and ends at a failed one, and `iter_pages()` yields one
+  `Success` or `Failure` per page, the `Failure` last.
 
 
 ## Per-call overrides — `request_options`
@@ -222,8 +223,12 @@ accepted typed or dict-shaped:
 client.{group}.{operation}(..., request_options={"timeout": 5.0})
 ```
 
-The keys are exactly `timeout` (seconds, must be > 0), `extra_headers`, and the two retry overrides
-`max_retries` and `status_codes_to_retry` (`python-configuration-resilience`). It is validated with
+The keys are exactly `timeout` (seconds, must be > 0), `extra_headers`, the two retry overrides
+`max_retries` and `status_codes_to_retry`, `log_level` and `hooks` (`python-configuration-resilience`).
+The typed form is `RequestOptions` on the sync client and `AsyncRequestOptions` on the async one: the
+same keys, the async `hooks` being `AsyncSdkHook` or an `AsyncSdkHooksDict` where the sync ones are
+`SdkHook` or an `SdkHooksDict`, so a hook of the other client's flavour is a type error at the call
+site. It is validated with
 `extra="forbid"`, so `{"timeuot": 5}` raises `ValidationError` rather than being ignored — and because
 the dict form is a closed `TypedDict`, a type checker catches it at the call site first.
 
@@ -243,7 +248,8 @@ Two mechanics:
 
 ## Async
 
-The async client's operations are identical in name and parameters — you await them. There is no
+The async client's operations have the same names and parameter names — you await them, and their
+`request_options` is `AsyncRequestOptionsOrDict` (above). There is no
 `_async` suffix and no separate method list; the client class you hold decides the flavour. The one
 exception is a paginated operation: it is a **plain call** returning `AsyncPaginator`, so you
 `async for` over it with no `await` on the call.

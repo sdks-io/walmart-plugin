@@ -1,0 +1,33 @@
+import * as s from "../core/validation/index.js";
+import type { JsonValue, Schema } from "../core/validation/schema.js";
+import { errorListInternalSchema, errorListSchema, type ErrorList } from "./error-list.js";
+
+export type CreateFulfillmentOrderResponse = {
+  /**
+   * RFC 9457 problem details object returned by a failed request. Carries the RFC 9457 standard
+   * members plus an `errors` extension member listing each individual error. Clients must ignore
+   * members they don't recognise (RFC 9457 section 3.2).
+   */
+  errors?: ErrorList;
+  /** Properties the service sent or accepts beyond those declared. */
+  additionalProperties?: Record<string, JsonValue>;
+};
+
+const createFulfillmentOrderResponseProperties: s.Shape<CreateFulfillmentOrderResponse> = {
+  errors: s.optional(s.lazy(() => errorListInternalSchema)),
+};
+
+export const createFulfillmentOrderResponseInternalSchema: Schema<CreateFulfillmentOrderResponse> =
+  s.object<CreateFulfillmentOrderResponse>(createFulfillmentOrderResponseProperties, {
+    additionalProperties: s.json(),
+  });
+
+export const createFulfillmentOrderResponseSchema: Schema<CreateFulfillmentOrderResponse> = s.lazySchema(() =>
+  s.object<CreateFulfillmentOrderResponse>(
+    {
+      ...createFulfillmentOrderResponseProperties,
+      errors: s.optional(s.lazy(() => errorListSchema)),
+    },
+    { additionalProperties: s.json() },
+  ),
+);

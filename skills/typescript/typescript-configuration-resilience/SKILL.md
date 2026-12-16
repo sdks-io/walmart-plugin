@@ -1,6 +1,6 @@
 ---
 name: typescript-configuration-resilience
-description: Load before constructing or tuning an APIMatic-generated TypeScript SDK client — picking a server environment or overriding a base URL, changing the on-by-default retries or `retry.timeout`, adding cancellation or a deadline, turning the built-in logging on or off, making a write safe to retry, paging through results, or wrapping `fetch` for header injection, proxies, TLS or connection pooling.
+description: Load before constructing or tuning an APIMatic-generated TypeScript SDK client — picking a server environment or overriding a base URL, changing the on-by-default retries or `retry.timeout`, adding cancellation or a deadline, turning the built-in logging on or off, adding a request or response hook for a header, a trace or a metric, making a write safe to retry, paging through results, or wrapping `fetch` for proxies, TLS or connection pooling.
 ---
 
 # Configuration & resilience for an APIMatic TypeScript SDK
@@ -8,13 +8,14 @@ description: Load before constructing or tuning an APIMatic-generated TypeScript
 > Which server groups, environments, template variables, page/cursor fields and idempotency-key
 > fields YOUR SDK has comes from `sdk-map.md` and `map/operations/{resource}.md` at the package root —
 > **apply only the guidance that matches**. `{...}` marks a name to take from your SDK; `{Api}Client`
-> is the one public client class, in `src/client.ts`. `{APICLIENTTYPENAME}_LOG` is the logging
-> environment variable: the client class name in upper snake case, plus `_LOG`, so `AcmeClient` reads
-> `ACME_CLIENT_LOG`. The getting-started skill's identity table names yours.
+> is the one public client class, in `src/client.ts`. `{API}_LOG` is the logging environment
+> variable: the API's name in upper snake case, plus `_LOG` — the prefix the credential variables
+> carry — so an API titled *Acme API* reads `ACME_API_LOG`. The getting-started skill's identity table
+> names yours.
 
 Everything configurable is a field on `ClientOptions` (`src/client-options.ts`), passed to the one
 constructor. There is no `Configuration` class, no builder, and no per-request override beyond
-`{ signal, retry, logging }`. Server groups, environments and their URL templates live in `src/servers.ts`.
+`{ signal, retry, logging, hooks }`. Server groups, environments and their URL templates live in `src/servers.ts`.
 
 ## The whole configuration surface
 
@@ -24,8 +25,9 @@ constructor. There is no `Configuration` class, no builder, and no per-request o
 | `serverOptions` | `ServerOptions` | `{}` | per-group, per-environment `baseUrl` and template-variable overrides |
 | `retry` | `RetryOptions` | retries **on** — see *Retries* | the retry policy, and `retry.timeout` (**ms**, `60_000`) bounding each attempt |
 | `logging` | `LoggingOptions` | **off** — see *Logging* | the built-in request/response logger, its levels and its redaction |
+| `hooks` | `HookOptions` | none | your functions run before each attempt is sent and once its response arrives — see *Hooks* |
 | `eventStream` | `EventStreamOptions` | `idleTimeout` `60_000` (**ms**) | how long an event stream may stay silent; read only by an operation that resolves to an `EventStream` — see **typescript-event-streams** |
-| `fetch` | `FetchLike` (`typeof fetch`) | global `fetch` | **the one transport extension point** |
+| `fetch` | `FetchLike` (`typeof fetch`) | global `fetch` | **replaces the transport** — a proxy, TLS, a pool or a mock |
 | `{scheme}` / `{scheme}Strategy` | per scheme | unset | credentials — see **typescript-authentication** |
 
 Read the defaults off your own SDK rather than trusting the column: the credential members and the
@@ -35,21 +37,79 @@ default environment are per-SDK.
 
 | You might reach for | Reality |
 | --- | --- |
-| hooks, middleware, interceptors, `onRequest`/`onResponse` | none. `fetch` is the one transport extension point; `retry.onRetry` is the one callback, and it sees only retries |
-| pagination, `for await`, auto-paging helpers | no operation is paginated. The one async-iterable is an `EventStream`, which an operation the map says resolves to `EventStream<T>` returns |
+| middleware, interceptors, `onError` | none. `hooks` gives `beforeRequest` and `afterResponse` (*Hooks*); nothing wraps the whole call, an attempt with no response reaches no `afterResponse` hook, and `retry.onRetry` sees only retries |
 | SSE request bodies, WebSockets | none. `text/event-stream` is a response media type only — an operation whose success is one resolves to an `EventStream<T>` you iterate with `for await` (**typescript-event-streams**). Every other decoder reads the body to completion, bar a binary success, which hands its stream over unread |
 | multipart <em>responses</em>, XML bodies | none. Body kinds are empty, JSON, form-urlencoded, text, multipart and binary |
-| per-request `headers`, `baseUrl`, idempotency key | none. `RequestOptions` is `{ signal, retry, logging }`; `retry` takes only `maxRetries`, `timeout` and `statusCodesToRetry`, and `logging` only `level` |
+| per-request `headers`, `baseUrl`, idempotency key | not as fields. `RequestOptions` is `{ signal, retry, logging, hooks }`; `retry` takes only `maxRetries`, `timeout` and `statusCodesToRetry`, and `logging` only `level`. A call's `beforeRequest` hook can set a header, the minted `Idempotency-Key` included — make a replacement key once per call, outside the hook, since a hook runs on every attempt and a key made inside it changes on each retry; a base URL cannot be set per call |
 | a circuit breaker, a rate limiter | none. The retry loop honours `Retry-After`, but nothing limits how many calls you start |
 | the raw `fetch` `Response` | deliberately unreachable. `status`/`headers` are on `asApiResult()` and on `ResponseError` |
 
-Everything in the left column that you actually need, you build on `fetch`. The rest of this skill is
-those patterns and the traps in them.
+Everything in the left column that you actually need, you build in a hook, on `fetch` or around the
+SDK call. The rest of this skill is those patterns and the traps in them.
 
 **What the SDK does own**, so that you do not rebuild it: URL and server resolution, request
 encoding and schema validation on the way out, auth application and OAuth token caching, response
-decoding, the two-family error mapping, the `Idempotency-Key` on every non-GET call, the retry
-loop with its per-attempt timeout, and request/response logging with redaction.
+decoding, the two-family error mapping, the `Idempotency-Key` on every non-GET call, fetching and
+advancing the pages of a paged operation, the retry loop with its per-attempt timeout, and
+request/response logging with redaction.
+
+## Hooks
+
+`hooks` takes a `HookOptions`: two lists of plain functions, `beforeRequest` and `afterResponse`
+(`src/core/hooks.ts`; all four types are exported from the package root). Set it on `ClientOptions`
+for every call, or on `RequestOptions` for one.
+
+```ts
+import { {Api}Client, type HookOptions } from "{package-name}";
+
+const hooks: HookOptions = {
+  beforeRequest: [
+    (request) => {
+      request.headers.set("x-correlation-id", currentCorrelationId());
+    },
+  ],
+  afterResponse: [
+    (response, context) => {
+      metrics.count("api.response", { method: context.method, status: response.status });
+    },
+  ],
+};
+
+const client = new {Api}Client({ hooks });
+await client.{resource}.{operation}({ /* ... */ }, { hooks: { beforeRequest: [tagTenant] } });
+```
+
+Each hook gets three arguments: the attempt's `Request` or `Response`, a `HookContext`
+(`method`, `uri`, and `options` — the call's `RequestOptions` without its `signal`) and the call's
+`signal`. The rules that decide how you write one:
+
+- **Order.** The client's hooks run first, then the call's, list by list. A call's hooks are added to
+  the client's, never put in their place, so a call cannot switch a client hook off.
+- **Return nothing, or a replacement.** A `beforeRequest` hook edits `request.headers` in place, or
+  returns a `Request` to send instead — build it with `new Request(request, { … })` so it keeps the
+  call's signal; one built from scratch loses the call's abort and its timeout. An `afterResponse`
+  hook returns nothing, or a `Response` that the retry decision and the decoder then read. A hook may
+  return a promise.
+- **Read a body through `response.clone()`.** Nothing guards the body: a hook that reads it and
+  returns no replacement leaves the SDK nothing to decode, and the call fails with a `DecodeError`.
+  A hook that returns a different `Response` owns the one it was handed — read it, or cancel its body.
+  Reading a clone waits for the whole body, so on an event stream or a download read only the
+  status and headers: reading either one's clone holds the stream back until it ends and buffers
+  the download whole.
+- **They run on every attempt and every page.** A call retried three times runs its `beforeRequest`
+  hooks four times.
+  `beforeRequest` runs once the credential is on the request and before the request is logged, so the
+  debug log shows a header a hook set. `afterResponse` runs once the headers arrive, before the retry
+  decision. Neither counts against `retry.timeout`.
+- **A throw ends the call with what it threw, unretried** — unlike a `fetch` wrapper's throw, which is
+  retried as a `ConnectionError`.
+- **The OAuth token request runs the client's hooks and no call's**, so a client hook sees the token
+  POST, `client_secret` and all, where the built-in logger masks it. Filter on `context.uri` where
+  that matters.
+- **An attempt that never got a response reaches no `afterResponse` hook** — a dropped connection or
+  a timeout is `retry.onRetry`'s, or the caller's `catch`.
+- **The client's lists are read as each call starts**, so a hook pushed onto one after construction
+  runs on the next call. A hook is called as a plain function: bind a class method before listing it.
 
 ## The `fetch` seam
 
@@ -179,8 +239,9 @@ For a proxy, see *Proxy or custom agent* below.
   backing off roughly 1 s, 2 s and 4 s, and honouring `Retry-After`.
 - A `POST`, `PATCH` or `DELETE` is sent **once**, whatever went wrong. The method gate covers every
   failure, faults included.
-- **A `401` is not in the default status set**: the failing call rejects, and the *next* call
-  re-acquires a fetched credential (**typescript-authentication**).
+- **A `401` is not in the default status set.** A call authenticated through an OAuth 2 grant is
+  still sent once more with a fresh token, outside `maxRetries` and the method gate; a static
+  credential's `401` rejects at once (**typescript-authentication**).
 
 Its defaults live in `src/core/retry.ts`. Configure it with any subset of `RetryOptions` — a field you
 leave out keeps its default:
@@ -472,93 +533,123 @@ too.
 > (Chrome 98, Firefox 97, Safari 15.4). The SDK's own module-load floor is lower, so between the two
 > the engine still aborts the request but **produces no typed error at all**.
 
-## Pagination — drive it yourself
+## Pagination
 
-Nothing is paginated, and the only async-iterable is an `EventStream`, which is not a page. When an
-operation returns a page, advance its page or cursor field in a loop and stop on the API's own end
-signal:
+An operation the API pages returns **`Pageable<{PageResponse}, {Item}, E>`** in place of `ApiPromise`,
+and its **Returns** bullet on the map names the strategy and the condition that ends its walk. The
+walk is **lazy**: calling the operation sends nothing, the first page goes out when a loop starts, and
+each new loop starts again from the first page. `Pageable` implements `AsyncIterable<`**`{Item}`**`>`, so a plain `for await` walks
+**individual items** across every page; `.pages()` walks the decoded pages instead. The SDK fetches each
+page and advances the paging state for you — one of four strategies (offset, page-number, cursor or
+`Link`), chosen per operation.
 
 ```ts
-// Offset/page style:
-const PER_PAGE = 100;
-for (let page = 1; ; page++) {
-  const result = await client.{resource}.{operation}({ page, perPage: PER_PAGE });
-  for (const item of result.{items}) process(item);
-  if (result.{items}.length < PER_PAGE) break;      // short page — usually the last
+// The paging fields on the request (page/limit, offset/limit, or cursor) seed the FIRST page,
+// with their declared defaults applied; the SDK advances the page, offset or cursor and stops when
+// the API signals the end.
+for await (const item of client.{resource}.{operation}({ /* limit: 100, ... */ }, { signal })) {
+  process(item);
 }
 
-// Cursor style:
-let cursor: string | undefined;
-do {
-  const result = await client.{resource}.{operation}({ ...(cursor ? { cursor } : {}) });
-  for (const item of result.{items}) process(item);
-  cursor = result.{nextCursor};
-} while (cursor);
+// Pages, not items — also where any total, cursor or link metadata on the page response lives:
+for await (const page of client.{resource}.{operation}({ /* ... */ }).pages()) {
+  for (const item of page.{items}) process(item);
+}
 ```
 
-Read the actual page/cursor field names off the operation's **Fields** table and its response model —
-they vary per API, and the SDK sends a defaulted `page`/`perPage` whether or not you set it. Prefer
-the API's explicit end signal (a null next-cursor, a `hasMore` flag) over inferring from a short page
-where one exists.
+Every page is its own request: `options` — the `signal`, the per-call `retry`, `logging` and `hooks` — applies to each one,
+and each one goes through the retry policy on its own. Where the walk stops is the strategy's rule:
 
-### ⚠⚠ Never leave a page loop unbounded
+| Strategy | Advances by | Stops when |
+| --- | --- | --- |
+| offset | the item count of each page | the next offset reaches the total, a page is empty, `hasMore` is `false`, or — when the page carries neither a total nor `hasMore` — a page is shorter than the limit |
+| page-number | one page | the page number reaches the total pages, `hasMore` is `false`, or — when the page carries neither `hasMore` nor a total — a page is empty or shorter than the limit |
+| cursor | the next cursor the response carries | the response carries no next cursor, the cursor did not change, or `hasMore` is `false` |
+| `Link` | the next link the response carries, resolved against the page's own URL | the response carries no next link, or the link did not change |
 
-**Both loops above are wrong as written**, and the reason is the same one that makes hand-driven paging
-riskier than the auto-paging this SDK does not have: *the only stop condition is the provider's
-cooperation*. A provider that keeps returning a next cursor, a cursor that fails to advance, a filter
-the provider quietly ignores, or a `perPage` it silently caps below what you asked for will each spin
-forever. The failure does not look like a slow request. It looks like a request that **never returns**,
-with tens of thousands of provider calls billed behind it and no error the provider can be blamed for.
+Two consequences of the `Link` strategy worth knowing: after the first page the request's own query
+is dropped, because the link the API sent carries it; and a link is followed only to the **same origin**
+as the API — another origin, or a link that is not a URL, raises `PaginationError` between pages rather
+than sending a credential elsewhere (see **typescript-error-handling**).
 
-**Every page loop needs at least one bound that does not depend on the provider.** Pick what matches
+**A failed page throws mid-walk** — `E` for an error status, and every other failure exactly as an
+awaited call would reject with it: a `{Api}Error` member, or a caller abort's own `reason`. The pages already delivered stay delivered. For the
+form that turns an error status into a value, call `.asApiResult()` **on the walk**:
+
+```ts
+for await (const result of client.{resource}.{operation}({ /* ... */ }).asApiResult().pages()) {
+  if (result.ok) {
+    // result.value is the page; result.status and result.headers are its own
+  } else {
+    // result.status, result.message, result.payload — and this is the LAST element the walk yields
+  }
+}
+```
+
+Its item loop (`for await (const item of walk.asApiResult())`) ends silently at an error status and
+contributes no items for it, so an item loop that ends cannot tell the last page from a failed one —
+use `.pages()` when the distinction matters. Everything else still throws from either form, as it
+would from an awaited call.
+
+### ⚠⚠ Never leave a page walk unbounded
+
+**"The SDK stops when the API signals the end" describes the happy path, not a guarantee.** The walk
+ends only when the provider stops handing out a next page. A provider that keeps returning a next
+link, or a filter it quietly ignores, will spin until something else kills the request. The cursor
+and `Link` strategies stop on a cursor or link that did not change; nothing stops one that keeps
+changing. The failure does not look like a slow request. It looks like a request that **never
+returns**, with tens of thousands of provider calls billed behind it and no error the provider can be
+blamed for.
+
+**A `limit` the provider silently caps below what you asked for fails the other way.** When a page
+carries neither a total nor `hasMore`, an offset or page-number walk takes a page shorter than the
+limit as the last one, so it stops after the first page and drops the rest without an error. Ask for
+no more than the provider's documented maximum page size.
+
+**Every page walk needs at least one bound that does not depend on the provider.** Pick what matches
 the use case; a page cap is the cheapest and is never wrong:
 
 | Bound | Use when | Shape |
 | --- | --- | --- |
-| **page cap** | always — the backstop | `if (++pages >= MAX_PAGES) break;` |
+| **page cap** | always — the backstop | `if (++pages >= MAX_PAGES) break;` in a `.pages()` loop |
 | **item cap** | the caller wants "the first N" | `if (out.length >= max) break;` |
-| **deadline** | the loop sits behind a request timeout | one `AbortSignal.timeout` passed to every call |
-| **no-progress guard** | cursor or offset paging | stop if the cursor did not change between pages |
+| **deadline** | the walk sits behind a request timeout | one `AbortSignal.timeout` passed as `options.signal` — it bounds the whole walk, not one page |
 
 ```ts
 const MAX_PAGES = 100;
 const signal = AbortSignal.timeout(30_000);          // bounds the whole walk, not one page
-let cursor: string | undefined;
-let seen: string | undefined;
+let pages = 0;
 
-for (let pages = 0; pages < MAX_PAGES; pages++) {
-  const result = await client.{resource}.{operation}({ ...(cursor ? { cursor } : {}) }, { signal });
-  for (const item of result.{items}) process(item);
-
-  cursor = result.{nextCursor};
-  if (!cursor) return;                               // the provider's end signal — the happy path
-  if (cursor === seen) throw new Error("cursor did not advance");
-  seen = cursor;
+for await (const page of client.{resource}.{operation}({ /* ... */ }, { signal }).pages()) {
+  for (const item of page.{items}) process(item);
+  if (++pages >= MAX_PAGES) break;                   // then surface the truncation — see below
 }
-throw new Error(`stopped after ${MAX_PAGES} pages`);  // truncating silently is its own defect
 ```
 
 Prefer to **narrow the query before you page it** — a provider-side date range, status filter, or a
-`perPage` matching what the caller needs turns "walk everything" into a handful of pages. And **a bound
+`limit` matching what the caller needs turns "walk everything" into a handful of pages. And **a bound
 that silently truncates is a different defect from one that hangs**: when you hit the cap, surface it
 or log it; never return a partial set that reads like a complete one.
 
-Wrapping a bounded loop in an async generator gives you the paging `for await` the SDK does not:
-
-```ts
-async function* all{Items}(signal?: AbortSignal): AsyncGenerator<{Item}> {
-  let cursor: string | undefined;
-  for (let pages = 0; pages < MAX_PAGES; pages++) {
-    const result = await client.{resource}.{operation}({ ...(cursor ? { cursor } : {}) }, { signal });
-    yield* result.{items};
-    cursor = result.{nextCursor};
-    if (!cursor) return;
-  }
-  throw new Error(`stopped after ${MAX_PAGES} pages`);
-}
-```
-
-A failed page rejects mid-enumeration like any other call — see **typescript-error-handling**.
+> An operation whose **Signature** returns `ApiPromise` is a plain list call, however list-like its
+> response. To page one of those, advance its own page or cursor field in a loop and stop on the API's
+> end signal — read the field names off its **Fields** table and its response model — and carry the same
+> bound: "fewer than `limit`" and "no next cursor" are both provider-supplied stop conditions, and
+> neither is a bound.
+>
+> ```ts
+> let cursor: string | undefined;
+> let seen: string | undefined;
+> for (let pages = 0; pages < MAX_PAGES; pages++) {
+>   const result = await client.{resource}.{operation}({ ...(cursor ? { cursor } : {}) }, { signal });
+>   for (const item of result.{items}) process(item);
+>   cursor = result.{nextCursor};
+>   if (!cursor) return;                               // the provider's end signal — the happy path
+>   if (cursor === seen) throw new Error("cursor did not advance");
+>   seen = cursor;
+> }
+> throw new Error(`stopped after ${MAX_PAGES} pages`);
+> ```
 
 ## Event streams and XML bodies
 
@@ -600,7 +691,7 @@ How it turns on — the first row that applies wins:
 | --- | --- |
 | `logging.logger` | everything the switches allow, at `debug` unless `level` says otherwise — your logger's own level does the filtering |
 | `logging.level`, and no `logger` | lines at that level and above, to `console` |
-| neither, and `{APICLIENTTYPENAME}_LOG` holds a level | see the warning below |
+| neither, and `{API}_LOG` holds a level | see the warning below |
 | nothing | nothing — `level` is `"off"` |
 
 What it writes, and at which level. The SDK filters by level itself, then calls your logger's method of
@@ -660,7 +751,7 @@ logs. Leave it off in production; turn it on for one endpoint at a time
 behind a flag you can prove is off.
 
 ⚠▶▶ **An environment variable turns logging on without a code change.** When code sets neither a
-`logger` nor a valid `level`, the client reads `{APICLIENTTYPENAME}_LOG` once, as it is built, through
+`logger` nor a valid `level`, the client reads `{API}_LOG` once, as it is built, through
 `process.env` — a runtime without `process` reads nothing. It takes a level name (`error`, `warn`,
 `info`, `debug`, or `off`) and writes to `console`. `debug` also turns **both header switches** on; the
 request body it never turns on — only code can. A value that is not a level warns once on `console`,
@@ -692,7 +783,7 @@ passed it.
 On a **successful** call the SDK returns only the decoded body — it never surfaces the request URL, the
 verb or the status. So a wrong verb, a mis-serialized path segment or a dropped query parameter
 **compiles cleanly** and produces no in-band signal; the only symptom is a runtime `404` or `422`. Turn
-logging on at `info` for the first execution of any new call — `{APICLIENTTYPENAME}_LOG=info`, or
+logging on at `info` for the first execution of any new call — `{API}_LOG=info`, or
 `logging: { level: "info" }` — and check five things in its `sending` line:
 
 1. The **verb** matches the operation's **Wire** bullet in `map/operations/{resource}.md`.
@@ -714,20 +805,10 @@ Then turn the level back down.
 
 ### Header injection
 
-```ts
-const client = new {Api}Client({
-  fetch: (input, init) => {
-    const request = new Request(input, init);
-    request.headers.set("x-correlation-id", currentCorrelationId());
-    return fetch(request);
-  },
-});
-```
-
-Set the header on a copy of the `Request` — the SDK has already put the content type and the
-credential on it, and the copy keeps them, the body and the signal. Passing `{ headers }` as `init`
-instead **replaces** every header the SDK set, the credential included. This is the only client-wide
-header mechanism: `ClientOptions` has no header option.
+A header goes in a `beforeRequest` hook (*Hooks*). A `fetch` wrapper can set one too, on a copy of
+the `Request` — `new Request(request)` keeps the content type, the credential, the body and the
+signal the SDK put on it. Passing `{ headers }` as `init` instead **replaces** every header the SDK
+set, the credential included.
 
 ### Rate limiting
 
@@ -817,11 +898,13 @@ client costs under OAuth — is **typescript-client-initialization**.
 | Symptom | Where to look |
 | --- | --- |
 | calls never time out | a `fetch` replacement that does not forward the `Request`, or its `signal` |
-| a header added in a `fetch` wrapper arrives, but every call is now a `401` | the wrapper passed `{ headers }` as `init`, which replaces the SDK's headers — copy the `Request` instead (*Header injection*) |
-| request lines in the logs with no logging code | `{APICLIENTTYPENAME}_LOG` is set in that environment — set `logging.level` in code to own it |
+| a header added in a `fetch` wrapper arrives, but every call is now a `401` | the wrapper passed `{ headers }` as `init`, which replaces the SDK's headers — set it in a `beforeRequest` hook, or copy the `Request` (*Header injection*) |
+| a `DecodeError` whose cause says the body is unusable, after adding an `afterResponse` hook | the hook read the body — read `response.clone()` instead (*Hooks*) |
+| request lines in the logs with no logging code | `{API}_LOG` is set in that environment — set `logging.level` in code to own it |
 | a JSON body or a card number in the logs | `logRequestBody`, or a per-call `level`, which turns the body on — see *Logging* |
 | a failing call takes seconds longer to reject than the first failure | expected on an idempotent call: the default policy retried it — watch it with `retry.onRetry` |
-| a page loop never returns | no provider-independent bound — see *Never leave a page loop unbounded* |
+| a page walk never ends | no provider-independent bound — see *Never leave a page walk unbounded* |
+| `PaginationError` naming another origin | the API's next link points off the API's host, and the SDK refuses to follow it — see *Pagination* |
 | requests still hit the real host under test | the wrong server **group** or **environment** overridden — check `src/servers.ts` |
 | auth fails everywhere with credentials you know are right | `serverEnvironment` left to its default, the **first** `ServerEnvironment` member — often sandbox |
 | the call works locally, fails behind a corporate proxy | Node's `fetch` ignores `HTTP_PROXY` — register `EnvHttpProxyAgent` or pass a `dispatcher` |

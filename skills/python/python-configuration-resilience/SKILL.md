@@ -1,6 +1,6 @@
 ---
 name: python-configuration-resilience
-description: Load before configuring or tuning an APIMatic-generated Python SDK client — choosing the server or base URL, retries, idempotency keys, timeouts, proxies and TLS, or turning on request/response logging. Covers the default retry policy and what it repeats, what a timeout bounds, the built-in HTTP logging (off by default; `logging_options`, `{ROOT_PACKAGE}_LOG` and a per-call `log_level`), and what the SDK leaves to you.
+description: Load before configuring or tuning an APIMatic-generated Python SDK client — choosing the server or base URL, retries, idempotency keys, timeouts, proxies and TLS, turning on request/response logging, or running your own code on every request with hooks. Covers the default retry policy and what it repeats, what a timeout bounds, the built-in HTTP logging (off by default; `logging_options`, `{ROOT_PACKAGE}_LOG` and a per-call `log_level`), request and response hooks (`hooks=` on the client and per call), and what the SDK leaves to you.
 ---
 
 # Configuration & resilience for an APIMatic Python SDK
@@ -124,14 +124,18 @@ A call is repeated only when **all** of these hold:
   multipart file read from an open stream cannot;
 - retries remain.
 
-A `401` is never in the default set; it invalidates the cached credential for the next call instead
-(`python-authentication`). Whatever you add to `status_codes_to_retry` is retried, so leave out
+A `401` is never in the default set. One to a token the SDK issued is re-sent once with a fresh
+token, with no wait and without spending a retry; one to a Basic, bearer or API-key credential is
+returned as it is (`python-authentication`). Whatever you add to `status_codes_to_retry` is retried, so leave out
 statuses that cannot succeed a second time. When the last attempt fails, you see what a single attempt
-would give you: the `ApiError`, the raw response's `Failure`, or the HTTP library's own exception.
+would give you: the `ApiError`, the raw response's `Failure`, or `SdkConnectionError` with the HTTP
+library's exception on `__cause__`.
 
-A **custom transport** must raise `TransportError` (`from {root_package}.core import TransportError`)
-for a failed send to be retried; the shipped `Httpx2Client` does. Anything else it raises reaches you on
-the first attempt.
+A **custom transport** must raise `SdkConnectionError` (`SdkTimeoutError` for a timeout) from `send`
+for a failed send to be retried, naming the call as `method=request.method, url=safe_url(request.url)`
+(`from {root_package}.core import SdkConnectionError, SdkTimeoutError, safe_url`). Its response's reads
+must raise the same for a body they could not deliver. The shipped `Httpx2Client` does both.
+Anything else it raises reaches you, unwrapped, on the first attempt.
 
 ### Per-call overrides
 
@@ -228,6 +232,32 @@ To limit a whole call, retries included, async code wraps it in `asyncio.wait_fo
 `python-error-handling` shows. Sync code has no whole-call limit through this SDK. A file or
 event-stream call returns at the head, so put the limit around the consuming code too.
 
+## Pagination
+
+An operation whose map block carries a **Paging** bullet returns a `Paginator` that fetches every page
+for you (`python-calling-endpoints`, *Iterating a paginator*). Every other operation returns one
+response, and the SDK never fetches a second page. To page one of those, loop yourself, reading the
+argument and response field names off its map block and its response model. If it takes a `page` or
+`offset` param, advance it each call and stop when a page returns fewer items than you asked for. If
+it takes a `cursor` param, pass the cursor each response returns and stop when a response returns
+none, or when the cursor did not change. Either way, carry a page cap: "fewer than `limit`" and "no
+next cursor" are both provider-supplied stop conditions, and neither is a bound.
+
+```python
+cursor = None
+for _ in range(MAX_PAGES):
+    page = client.{group}.{operation}(cursor=cursor)
+    for item in page.{items}:
+        process(item)
+    if not page.{next_cursor} or page.{next_cursor} == cursor:
+        break  # the provider's end signal, or a cursor that did not advance
+    cursor = page.{next_cursor}
+else:
+    raise RuntimeError(f"stopped after {MAX_PAGES} pages")
+```
+
+When you hit the cap, surface it or log it; never return a partial set that reads like a complete one.
+
 ## Proxies and TLS
 
 The default transport takes these directly, and you pass it in yourself to set them:
@@ -272,7 +302,7 @@ logging.getLogger("{root_package}").setLevel(logging.INFO)  # INFO: the lines; D
 | Level | What is written |
 |---|---|
 | `INFO` | `HTTP GET https://api.example.com/items?page=2` as each attempt is sent, and `HTTP GET … -> 200 (12 ms)` when its head arrives |
-| `WARNING` | the response line for any status outside 2xx, and `HTTP GET … retrying in 1.0 s (attempt 1/3): 503 Service Unavailable` before each retry |
+| `WARNING` | the response line for any status outside 2xx, and `HTTP GET … retrying in 1.0 s (attempt 1/3): 503 Service Unavailable` before each retry, and `HTTP GET … re-authenticating after 401 Unauthorized` before the one 401 re-send |
 | `ERROR` | `HTTP GET … failed after 6210 ms: ConnectError` when a call ends in an exception, with the exception attached |
 | `DEBUG` | the request headers, the request body and the response headers — each only when its flag below is on |
 
@@ -310,9 +340,10 @@ also turns the three flags on. An application that configured logging keeps its 
 format. The SDK never touches the `httpx2` or `httpcore2` loggers; if your root logger is at INFO,
 raise those two to WARNING yourself, or httpx2 prints its own unmasked line per attempt.
 
-**Tracing, metrics and anything the records do not carry** still go on the transport seam: wrap the
-SDK's own transport and delegate (`python-client-initialization` shows the shape). The wrapper sees
-the head only — do not read the body there — and the auth header is live, so never log it yourself.
+**Tracing, metrics and anything the records do not carry** go in a hook (*Hooks* below). The
+transport seam stays for what a hook cannot do, replacing the send itself: wrap the SDK's own transport
+and delegate (`python-client-initialization` shows the shape). The wrapper sees the head only — do not
+read the body there — and the auth header is live, so never log it yourself.
 
 ### Verify on the wire (first run of any new call)
 
@@ -328,6 +359,61 @@ Run the first call under `{ROOT_PACKAGE}_LOG=debug`, and check in the request li
 4. the **query parameter names** you set appear (a value outside the paging names prints `REDACTED`).
 
 Then drop the variable.
+
+## Hooks — your code on every attempt
+
+A hook is caller code the SDK runs on **every attempt** of every request, inside the retry loop.
+`before_request(request, context)` runs after authentication and before the request line is logged,
+and returns the request to send. `after_response(response, context)` runs after the response line and
+the 401 check and before the retry decision, and returns the response the call acts on.
+
+```python
+from dataclasses import replace
+
+from {root_package}.core import HookContext, HttpRequest, SdkHook
+
+
+# new_traceparent() stands for your own tracer.
+class Tracing(SdkHook):
+    def before_request(self, request: HttpRequest, context: HookContext) -> HttpRequest:
+        return replace(request, headers={**request.headers, "traceparent": new_traceparent()})
+
+
+def stamp(request: HttpRequest, context: HookContext) -> HttpRequest:
+    return replace(request, headers={**request.headers, "x-tenant": "acme"})
+
+
+client = {Api}Client(hooks=[Tracing()])                                              # every call
+client.{group}.{operation}(arg, request_options={"hooks": {"on_request": [stamp]}})  # this call, after the client's
+```
+
+- **Subclass `SdkHook` and override either method, or pass plain functions keyed by event**,
+  `{"on_request": [...], "on_response": [...]}` (an `SdkHooksDict`). One place takes one spelling,
+  never a mix; a hook that keeps state between the request and its response is a class. Any other key
+  is a type error and is ignored at run time. A request is frozen: return it, or a
+  `dataclasses.replace` of it.
+- **A call's hooks are appended to the client's, never substituted**, so a call site cannot switch off
+  what the client installed.
+- **The client keeps the hooks you pass, uncopied**, so a list changed after construction is read by
+  the next call.
+- **The async client takes `AsyncSdkHook`**, whose two methods are `async def` and receive an
+  `AsyncHookContext` and an `AsyncHttpResponse`; its dict (`AsyncSdkHooksDict`) takes `async def`
+  functions under the same two keys, and a call's hooks go in `AsyncRequestOptions`. A hook of the
+  wrong flavour is a type error; nothing is checked at run time.
+- **A hook runs once per attempt**, so it must be safe to run more than once, and `before_request` may
+  run with no `after_response` to follow when the send fails.
+- **A hook that raises ends the call** with that exception, unwrapped. To have the attempt retried as a
+  failed send, raise `SdkConnectionError(message, method=context.method, url=safe_url(context.url))`
+  (both from `{root_package}.core`) **from `before_request`**; it is then retried under the same method
+  and retry-count rules as a transport failure. Raised from `after_response`, it ends the call like any
+  other exception.
+- **On a token request an OAuth scheme makes, only the client's hooks run**, not the call's, and one
+  that raises reaches you as `AuthSchemeError` with its exception in `scheme_failures`
+  (`python-error-handling`); in an OR requirement the next configured scheme is tried first.
+- **A hook that reads the response body must return a response that still carries it**, and one that
+  returns a different response must close the original or keep it inside.
+- **Hooks see the credential in clear**, on API calls and on the token requests an OAuth scheme makes.
+  Never log `request.headers` from one.
 
 ## Connection pooling
 

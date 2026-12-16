@@ -1,0 +1,70 @@
+{
+  "name": "walmart-apis",
+  "version": "4.0.0",
+  "description": "Use the Authorization API to obtain OAuth access tokens for Walmart Marketplace V4 APIs.\n\nSeller applications can use the `client_credentials` grant to obtain an access token.\nSolution Provider applications can use the `authorization_code` grant for delegated\naccess and the `refresh_token` grant when a refresh token is available.\n\n`POST /v4/auth/token` supports the following grant types:\n\n- `client_credentials` for seller-direct authorization.\n- `authorization_code` for delegated Solution Provider authorization.\n- `refresh_token` for delegated authorization using a previously issued refresh token.\n\nPublic clients using the `authorization_code` grant must use Proof Key for Code\nExchange (PKCE) with the `S256` challenge method. Confidential clients can\nauthenticate at the token operation as described in the operation requirements.\n\nAccess tokens use the `Bearer` token type. Send the access token with Marketplace\nV4 API requests as `Authorization: Bearer <token>`. Do not use\n`WM_SEC.ACCESS_TOKEN` for V4 requests.\n\nTreat access tokens, refresh tokens, and client secrets as sensitive values and\ndo not log them.\n, The Catalog Items API lets you search for products in the Walmart Marketplace\ncatalog and retrieve detailed catalog item information. Search by keywords,\nWalmart Item IDs, GTINs, UPCs, or seller SKUs, and retrieve product attributes,\nidentifiers, images, product types, and other available catalog information., Submit analytics queries and retrieve structured data from Walmart's\ndata platform. Modeled after Walmart Seller API Data Kiosk API.\n\nADR pending: GraphQL vs REST query language — see docs/adr/ once filed.\nUntil the ADR resolves, the query body is treated as an opaque string., Submit bulk data to Walmart Marketplace via asynchronous feed processing.\nSellers submit a feed file in a single API call; the server handles\ndocument storage and initiates async processing. Poll feed status\nwith the feedId returned in the submission response., Use the Walmart Fulfillment Services (WFS) Inbound Plans API to create and manage inbound plans for shipments\nto Walmart fulfillment centers., WFS Inbound Delivery Windows, Self-Ship Appointments & Operation Status API. Walmart Seller API — Fulfillment Inbound contract.\nTerminology: WFS = Walmart Fulfillment Services, Ship Node = fulfillment center., WFS Inbound Packing. Walmart Seller API — Fulfillment Inbound contract.\nTerminology: WFS = Walmart Fulfillment Services, Ship Node = fulfillment center., WFS Inbound Packing & Placement API. Walmart Seller API — Fulfillment Inbound contract.\nTerminology: WFS = Walmart Fulfillment Services, Ship Node = fulfillment center., WFS Inbound Items, Compliance, Labels & Prep API. Walmart Seller API — Fulfillment Inbound contract.\nTerminology: WFS = Walmart Fulfillment Services, Ship Node = fulfillment center., WFS Inbound Shipments API. Walmart Seller API — Fulfillment Inbound contract.\nTerminology: WFS = Walmart Fulfillment Services, Ship Node = fulfillment center., Create and manage WFS (Walmart Fulfillment Services) outbound fulfillment orders.\nSellers ship inventory to Walmart ship nodes; Walmart picks, packs, and ships\nto end customers., Manage seller inventory on the Walmart Marketplace., Use the Listings Items API to create, fully update, partially update, and delete seller listings on Walmart Marketplace.\nRetrieve individual listings by seller SKU, or search a seller's listings using supported filters and sorting options., Get information about listing restrictions on items in the Walmart Marketplace.\nIdentifies compliance blocks, category restrictions, and approval requirements., SUPERSEDED — NOT AVAILABLE.\nthe Merchant Fulfillment API is obsolete: its operations are covered by\nthe Shipping API, and both front the same upstream (Ship With Walmart).\n`deprecated: true`. This spec is retained for reference only. New\nseller-fulfilled shipping work goes to the Shipping API.\n\n---\nGet eligible shipping services and purchase shipping labels for seller-fulfilled\norders. Modeled after Walmart Seller API Merchant Fulfillment API., Use the Orders API to retrieve and manage Walmart Marketplace orders, including order details, order lines, fulfillment\nupdates, cancellations, refunds, and delivery information., Unified Payments domain API for Walmart Marketplace sellers.\nConsolidates financial event reporting and outbound payments (settlement,\nreconciliation, payout execution) into a single service under the Payments\ndomain.\n\n**Category A (7 routes):** Reporting — delegated to mp-payment-reporting upstream.\n**Category B (9 routes):** Execution — delegated to GMPPayments upstream.\n**Finances (4 routes):** Financial event reporting — delegated to GMP partnerTxnSearch\nand commission endpoints.\n\nRoutes with x-walmart-pii: true contain order/seller PII and require an RDT\nissued by the Authorization service in production., The Product Pricing API retrieves pricing and offer information for seller items, compares competitive pricing, and returns the lowest-priced offers for Walmart items. Batch operations retrieve offer information for multiple items or seller SKUs in a single request., The Product Fees API returns estimated fees for seller items based on item, pricing, and fulfillment information., Retrieve Walmart product type definitions, attribute schemas, and\nitem classification rules used when setting up seller listings., Create, cancel, and retrieve seller reports.\nSupports scheduled and on-demand reports with async processing., Walmart Seller API contract for sales metrics., Walmart Seller API contract for messaging., Walmart Seller API contract for notifications., Walmart Seller API contract for solicitations., Retrieve information about a seller's Walmart Marketplace account\nand marketplace participations., Shipping API for sellers to request rates, purchase shipping labels,\ntrack shipments, and manage delivery exceptions across Walmart\nMarketplace and WFS channels.\n\nSurface aligned with industry SP-API Shipping v2., Shipping Management API for sellers to manage supply sources\n(fulfillment centers / ship nodes) and shipping templates (ship methods,\nregions, transit times and shipping charges). This service acts as a facade over\nAurora Fulfilment Services (AFS), applying field renaming and response\nshaping for the WSA v4 contract., Create upload destinations (pre-signed URLs) for feed documents and\nretrieve previously uploaded documents. Used in conjunction with the\nFeeds service for async bulk operations.\n\n\nPre-signed URLs must not appear in logs — treat as secrets.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/commonjs/index.d.ts",
+        "default": "./dist/commonjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "tshy": {
+    "exports": {
+      ".": "./src/index.ts",
+      "./package.json": "./package.json"
+    },
+    "dialects": [
+      "esm",
+      "commonjs"
+    ],
+    "project": "./tsconfig.tshy.json",
+    "selfLink": false
+  },
+  "main": "./dist/commonjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/commonjs/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "tsconfig.json",
+    "tsconfig.tshy.json",
+    "README.md",
+    "api-reference.md",
+    "sdk-map.md",
+    "map"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.3"
+  },
+  "scripts": {
+    "prepare": "tshy",
+    "build": "tshy",
+    "smoke": "node -e \"require('walmart-apis')\" && node --input-type=module -e \"import('walmart-apis')\"",
+    "typecheck": "tsc --noEmit",
+    "typecheck:dom": "tsc --noEmit -p tsconfig.dom.json",
+    "lint": "oxlint --type-aware --max-warnings=0 src",
+    "format": "oxfmt src",
+    "format:check": "oxfmt --check src"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "oxfmt": "^0.61.0",
+    "oxlint": "^1.76.0",
+    "oxlint-tsgolint": "^7.0.2001",
+    "tshy": "^4.1.3",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "zod": "^4.1.0"
+  }
+}

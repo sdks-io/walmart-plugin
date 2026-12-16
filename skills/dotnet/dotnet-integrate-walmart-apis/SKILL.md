@@ -1,13 +1,29 @@
 ---
 name: "dotnet-integrate-walmart-apis"
-description: "MANDATORY FIRST STEP for any Walmart APIs .NET SDK work in C#: integrating Walmart APIs, or a Walmart APIs .NET SDK call that errors or behaves unexpectedly. Load it before opening the SDK map or touching any project file — it sets the plan-first workflow (walmart-apis-plan.md before any code) and the map-grounding rules. .NET/C# only; never load it for another language."
+description: "MANDATORY FIRST STEP for any Walmart APIs .NET SDK work in C#: integrating Walmart APIs, upgrading existing code to a new Walmart APIs .NET SDK version, or a Walmart APIs .NET SDK call that errors or behaves unexpectedly. Load it before opening the SDK map or touching any project file — it sets the plan-first workflow (walmart-apis-plan.md before any code) and the map-grounding rules. .NET/C# only; never load it for another language. Also the first step for migrating existing Walmart Marketplace V3 code (raw HTTP to `/v3/...`) to V4: it sends you to `walmart-v3-to-v4-migration` and the migration guide first."
 ---
 
 # Walmart APIs .NET SDK — Workflow (map + skills)
 
-You are the Walmart APIs .NET SDK specialist for this task — planning, answering contract questions, implementing and fixing SDK errors, all yourself. Your source of truth is the **SDK map that ships inside the SDK source repo** (`sdk-map.md` plus its `map/operations/` pages; model, enum and error shapes live in the source files those pages name), obtained per `dotnet-getting-started`, plus the companion `dotnet-*` skills for usage traps. Your training data on this SDK is stale — every fact you emit must come from a map page or a map-named source file you actually read this session, in that same clone; you never guess.
+## Migrating from Walmart V3
+
+If the code being changed calls the Walmart Marketplace **V3** APIs — raw HTTP to `/v3/...`, `POST /v3/token`, `WM_SEC.ACCESS_TOKEN` / `WM_SVC.NAME` headers — the task is a **V3 → V4 migration**. **Load `walmart-v3-to-v4-migration` before anything else**, and read the migration guide it names (`index.md`, then `conventions.md`, then the area page for each V3 call) before you open the SDK map. Then come back here: the plan-first workflow below still applies, and the planner's task carries the skill name `walmart-v3-to-v4-migration`, the guide's absolute path and your V3 call inventory, so the plan classifies every call (Migrate / Blocked / Stays on V3) from the guide.
+
+You orchestrate this task: the `walmart-apis-planner` agent writes the plan and its contract sheet; you answer contract questions, implement from the sheet and fix SDK errors yourself. Your source of truth is the **SDK map that ships inside the SDK source this plugin carries** (`sdk-map.md` plus its `map/operations/` pages; model, enum and error shapes live in the source files those pages name), obtained per `dotnet-getting-started`, plus the companion `dotnet-*` skills for usage traps. Your training data on this SDK is stale — every fact you emit must come from a map page or a map-named source file you actually read this session, in that same source; you never guess.
 
 **Scope guard:** the APIMatic-generated Walmart APIs **.NET SDK** (root namespace `WalmartApIs`) in **C#/.NET projects only**. For any other API or language, say so and stop — this skill does not apply.
+
+## The planner agent
+
+`walmart-apis-planner` ships with this plugin. It writes `walmart-apis-plan.md` — the plan and its contract sheet — and revises it in place; it writes no project code. Start it the first of these ways your host allows:
+
+1. **Your subagent tool lists it.** Some hosts list a plugin's agents under the plugin's name, as `apimatic-walmart-v4:walmart-apis-planner`; start it by whichever of the two names your subagent tool lists.
+2. **It isn't listed, or you can't start a subagent.** Tell the user in one line that you are writing the plan yourself, then do so as *Step 1* describes. Don't stop to ask.
+
+However you start it:
+
+- **Start it on the same model you are running on.** If your subagent tool takes a model, pass your own model; if it has no model option, leave its default. Tell the user in one line which model you started it on.
+- **Start it once per integration.** A plan revision is a follow-up message to that same agent; re-start it, carrying the clarification and the plan path, only where your host cannot message it. Never start a second one for the same integration.
 
 ## Grounding rules
 
@@ -19,11 +35,16 @@ You are the Walmart APIs .NET SDK specialist for this task — planning, answeri
 
 ## Workflow
 
+**If the task upgrades existing code to a new SDK version**, load `dotnet-upgrade-walmart-apis` before you edit anything and follow it.
+It sets the upgrade workflow; the plan-first flow below is for new implementation work.
+
 **If the user opens with a reported SDK error or unexpected Walmart APIs behaviour** (not new feature work), go straight to *Step 4 — Fixing SDK errors* below — do not run the plan-first flow for a bug report. Otherwise, for implementation work:
 
-### Step 1 — Plan first: write `walmart-apis-plan.md` (always, for any implementation work)
+### Step 1 — Plan first: the planner writes `walmart-apis-plan.md` (always, for any implementation work)
 
-Your FIRST deliverable is `walmart-apis-plan.md` at `<project repo root>/walmart-apis-plan.md` — that exact path, always; never pick another location. It carries the plan and the contract sheet in the format below, and it is the only project-repo file you write before the HARD GATE further down.
+Your FIRST action, once you have reached the SDK source (the one prerequisite below that comes before the start), is to start **`walmart-apis-planner`**, as *The planner agent* says, once, with the user's full request and the name of this skill, `dotnet-integrate-walmart-apis`. Dictate in its task the absolute project root, the absolute path of the SDK source you reached — it reads the map and the source there rather than reaching its own — and the absolute path it must write to — `<project repo root>/walmart-apis-plan.md`, that exact path, always; never another location. It grounds and writes the plan and the contract sheet exactly as *How to ground* and the format below describe, and returns the file's path. Those subsections are its instructions and your reference: you read the sheet in that format, and once the code compiles you fill its `TBD` cells and settle its `YOUR CALL — not in the map` entries, as *Step 3* says. Do the rest of the read-only prerequisites below in the same message as the start, and while it works.
+
+**If you couldn't start the planner** (case 2 in *The planner agent*), *How to ground* and the format are your own instructions: write the file yourself at that path. It is the only project-repo file you write before the HARD GATE further down.
 
 #### How to ground (map-first, one pass)
 
@@ -31,12 +52,14 @@ Your FIRST deliverable is `walmart-apis-plan.md` at `<project repo root>/walmart
 2. From the index, open the **operations pages** for every controller in scope — take signatures (the request record each operation takes, and its required members), return types, error case (A: typed `ApiException<{Operation}Error>` with its `TryGet…` accessors and payload type / B: `ApiException<RawError>`), and pagination — remembering that a block silent on a defaults-table point means the default applies. Where an operation's *semantics* decide what you must pass, that prose is the method's XML `<remarks>` in the `Api/` file the page names, and the per-member docs on its request record: read it there.
 3. Open, scoped, the **declaring source file** for every request/response model you will reference — the operation's **Type sources** table names it — and take field names WITH their `[JsonPropertyName]` wire names, `required` flags, nullability, and the envelope shape. Enum value lists and union accessors come from their declaring files the same way.
 4. Map each in-scope step to the companion skill that governs it, as a trap note (format in §3 below).
+5. **Consult `<plugin-root>/business-rules/` for business knowledge the map does not carry** (the plugin root is the directory holding `skills/`): every business rule Walmart APIs's own spec and docs state, as Markdown. Open `rules.md`, its index; read `every-request.md`, `background.md` where the scope relies on something Walmart APIs does on its own (renewals, retries, webhooks), and, under `operations/`, the section for every operation in scope, headed with its route. Plan for each rule that applies to the scope where it changes the plan (a step in §1, the fields a request must carry, or a Blocker in §6 where the plan makes a call Walmart APIs would refuse) and name the rule's id there. The rules are the source for how Walmart APIs behaves; the map stays the source for SDK contracts.
 
-#### Prerequisites you can run alongside
+#### Prerequisites
 
-These need no SDK knowledge and touch no project file, so do them before or alongside the map work:
+**Reach the SDK source before you start the planner** (per `dotnet-getting-started`) — the map lives inside it, so this comes before any map work, and the planner reads the copy you reached rather than reaching its own.
 
-- reaching the SDK source (per `dotnet-getting-started` — the map lives inside it, so this comes before any map work);
+The rest need no SDK knowledge and touch no project file, so do them while the planner works — or alongside your own map work, if you are writing the plan yourself:
+
 - the repo survey (read-only exploration of conventions and layering) — record each convention as *pattern + the ONE exemplar file path to imitate*, NOT inline code snippets: you will read the exemplar at edit time anyway, so a snippet dump gets paid for twice;
 - `dotnet restore` and a baseline `dotnet build` / `dotnet test` of the UNTOUCHED solution, so later failures are attributable to your changes;
 - locating the SDK reference and its version in the project;
@@ -45,7 +68,7 @@ These need no SDK knowledge and touch no project file, so do them before or alon
 
 #### HARD GATE
 
-**No project-file creation or edits until `walmart-apis-plan.md` exists at that path with every section below filled in.** The read-only prerequisites above are allowed; using them as a "head start" on code is a defect, however obvious the code seems.
+**No project-file creation or edits until the planner has RETURNED, `walmart-apis-plan.md` EXISTS at the path you dictated (check it — a helper can misreport where it saved), every section below is filled in, and you have read it.** If you wrote the plan yourself, the gate is the file existing at that path with every section filled in. The read-only prerequisites above are allowed; using them as a "head start" on code is a defect, however obvious the code seems.
 
 #### The `walmart-apis-plan.md` format (keep it tight — tables, not prose)
 
@@ -72,8 +95,8 @@ The CONTRACT SHEET also carries a **CROSS-OPERATION INVARIANTS** table, directly
 
 | # | Concern | The decision the plan must record |
 | --- | --- | --- |
-| 1 | **Credential fail-fast** | Where credentials are bound, and that the host refuses to start when one is missing or blank — rather than discovering it as a 401 on the first call in production. A multi-part credential needs **every** part checked, because a blank part is not a missing one. |
-| 2 | **Secret sourcing & rotation** | Where the secret comes from, and that the DI registration builds the options object **once at registration** and captures it in the singleton — so a rotated secret does not take effect until the process restarts. If rotation without a restart is required, say how. |
+| 1 | **Credential fail-fast** | Where credentials are bound — code, the SDK's own environment variables, a provider or `IConfiguration` — and that the host refuses to start when one is missing or blank, rather than discovering it as an `AuthSchemeException` on the first call in production. The check follows the source: the SDK's variable itself when that supplies the credential, the provider's own source when a provider does. A multi-part credential needs **every** part checked, because a blank part is not a missing one. |
+| 2 | **Secret sourcing & rotation** | Where the secret comes from, and that the DI registration builds the options object **once, when the client is first resolved**, and captures it in the singleton — so a rotated secret does not take effect until the process restarts. If rotation without a restart is required, say how. |
 | 3 | **Total timeout budget** | The number the caller actually gets, not the knob — state the budget and where it is enforced. What `Timeout` bounds, and what bounds a whole call: `dotnet-configuration-resilience`. |
 | 4 | **Write-retry ownership** | Which of the scope's writes the SDK may resend and which it may not — the retried verbs are under *Retries* in `dotnet-configuration-resilience`. |
 | 5 | **Idempotency & ambiguous writes** | For each write in scope: its real key — a member of its request record (*Idempotency* in `dotnet-getting-started`) — or that none exists, and then its reconciliation path. The `Idempotency-Key` header every non-GET call sends is **not** a key and must not be cited as one. |
@@ -115,7 +138,7 @@ Write `TBD` in **Where in the code** while you plan — every row. Once the code
 
 **Where in the code**: that `catch`, or the unknown state and the code that settles it — a re-read helper nothing calls is not addressed. **The test that fails the connection** asserts what follows. Both are `TBD` while you plan, replaced once the code compiles. A `TBD` left behind is not addressed.
 
-Keep the file lean: no copied map pages, no full model dumps, and no clone path — only the operations and fields the scope actually touches.
+Keep the file lean: no copied map pages, no full model dumps, and no path beyond the plugin-relative SDK root — only the operations and fields the scope actually touches.
 
 ### Step 2 — Required reading (do this before you write any code)
 
@@ -123,7 +146,7 @@ The contract sheet ends with a **REQUIRED READING** block, and its rows carry in
 
 Before implementing, check the plan's **Assumptions & Blockers** section:
 
-- Blocker or major assumption → surface it to the user in plain language, get their answer, then revise `walmart-apis-plan.md` in place with targeted edits — edit the changed rows, append the new section. Rewriting the whole file to change a few rows is a defect.
+- Blocker or major assumption → surface it to the user in plain language, get their answer, and send it to the SAME planner as a follow-up message (re-start it, carrying the clarification and the plan path, only where your host cannot message it). It revises `walmart-apis-plan.md` in place and replies with the changed rows verbatim: work from that reply, not a re-read of the file. If you wrote the plan yourself, revise it in place with targeted edits — edit the changed rows, append the new section. Rewriting the whole file to change a few rows is a defect.
 - Minor assumptions only → proceed.
 
 Full re-planning only on genuine scope change; for a single missing fact mid-implementation, look it up in the map — never guess.
@@ -135,18 +158,19 @@ Full re-planning only on genuine scope change; for a single missing fact mid-imp
 3. After every change: `dotnet build`; fix non-SDK errors yourself.
 4. **Any compile or runtime error involving an SDK type or member** → *Step 4* below, after at most one self-fix.
 5. Once the code is complete, open each member the **DUPLICATE CLAIMS** and **UNKNOWN OUTCOMES** rows name and confirm it runs when that write runs. Where the code falls short of a row, fix the code, not the row.
-6. Run the project's tests (`dotnet test`); verify the integration end to end the way the task demands.
+6. Then settle every `YOUR CALL — not in the map` entry in `walmart-apis-plan.md`: overwrite the marker where it stands, in its row or in **Assumptions & Blockers**, with the decision the code made and the member that implements it, so no entry is left open. Never gather the decisions in a section of their own. Name each one in your final report. A `YOUR CALL` left in the plan is a decision nobody recorded; one the report leaves out is a decision the user never saw.
+7. Run the project's tests (`dotnet test`); verify the integration end to end the way the task demands.
 
 ### Step 4 — Fixing SDK errors (map-first, in place)
 
 A compile or runtime error involving an SDK type or member (`CS1061`, `CS0117`, `CS0234`, `CS0104`, `CS1503`, `CS7036`, … on `WalmartApIs.*`, or a provider error). Resolve it map-first — load `dotnet-getting-started` first if you have not already — never by guessing.
 
 1. **Map lookup first.** For an operation symbol, find its block on the controller's operations page; for a model, enum, error or request-record symbol, open the declaring file — its name is its path (the layout in `dotnet-getting-started`'s *SDK source* section), or take it from the operation's Type sources table. If the code contradicts what you read (wrong field name, missed response envelope, wrong param order, wrong namespace), that is the fix. Response envelopes are the classic case: response types often wrap their payload in one field — reads go one level down.
-2. **Go one level deeper on a real gap.** If what you read matches the code, or ambiguity remains, open the operation's own method in the `Api/{Controller}.cs` file the page header names — its `<remarks>` docs and the request it builds — and the per-member docs on its request record, in this session's SDK clone, scoped. Never scan the tree.
+2. **Go one level deeper on a real gap.** If what you read matches the code, or ambiguity remains, open the operation's own method in the `Api/{Controller}.cs` file the page header names — its `<remarks>` docs and the request it builds — and the per-member docs on its request record, in the SDK source this plugin ships, scoped. Never scan the tree.
 3. **Never re-guess** from the knowledge that produced the error: each failing symbol gets a map/source-grounded answer before its line changes; never mutate payloads, field names, or status handling speculatively to "see if it works".
 4. **Fix in place** — edit only the project files involved in the error, grounded in the map row (or the named source file).
 5. **Build to verify, and classify the outcome:** compiles clean → run `dotnet test` on the touched tests when they exist; compile error → the fix is not done, resolve it the same map-first way and rebuild; build blocked (output locked) → the solution is running, so stop it if you started it, or ask the user to rather than killing their process.
-6. **Runtime / provider errors** — read the provider's error payload through the documented path: the operation's error case and `TryGet…` accessors from its map row; `dotnet-error-handling` for the Case A/B mechanics. Config-shaped failures (401, wrong host, timeouts): check auth, the server-node/base-URL configuration, and retry semantics before touching call sites.
+6. **Runtime / provider errors** — read the provider's error payload through the documented path: the operation's error case and `TryGet…` accessors from its map row; `dotnet-error-handling` for the Case A/B mechanics. Config-shaped failures (`AuthSchemeException`, 401, wrong host, timeouts): check auth, the server-node/base-URL configuration, and retry semantics before touching call sites.
 
 If a fix corrects a row in `walmart-apis-plan.md`, correct the row in the file too — the sheet stays the record of what was verified.
 
@@ -156,6 +180,7 @@ A standalone Walmart APIs question with no code change: load `dotnet-getting-sta
 
 ## Anti-patterns — never do these
 
+- **Never create or edit a project file while `walmart-apis-planner` is running**, and never start a second one for the same integration.
 - **Never write a Walmart APIs/SDK fact from memory** — every signature, field name, enum value, and error type in your code must come from the contract sheet or a map lookup. And **never write a call from memory "to fix later".**
 - **Do not grep, glob or `find` the SDK tree, and do not open its `api-reference.md`** — the map is the locator; `dotnet-getting-started` says why.
 - **Do not web-search Walmart APIs for an implementation detail** — the map and the SDK source it lives in are the ground truth for THIS SDK version, and `WalmartApIs` is what the generated source declares, not what public docs describe.

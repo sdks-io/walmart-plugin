@@ -39,9 +39,13 @@ public Task<{ReturnType}> {Operation}(
   name it is `{Operation}OperationRequest`. Take the real name and file from the operation's
   **Type sources** table — never assume it.
 - **`requestOptions` is on every generated operation**, between `request` and `cancellationToken`. It
-  is a `{RootNamespace}.Core.RequestOptions` with two properties — `LogLevel?`, a per-call logging
-  override, and `Hooks`, a per-call `SdkHook` list appended after the client-wide `options.Hooks`
-  (both in **dotnet-configuration-resilience**). You will rarely set it, but you must **count** it: a
+  is a `{RootNamespace}.Core.RequestOptions` with five properties, each `null` by default so the call uses
+  the client's value — `Timeout`, the per-attempt timeout for this call; `MaxRetries`, its retry count
+  (`0` turns retries off for it); `Headers`, `HeaderParam`s that add or replace request headers (a `null`
+  value removes one); `LogLevel`, a per-call logging override; and `Hooks`, a per-call `SdkHook` list
+  appended after the client-wide `options.Hooks` (retries, timeouts, logging and hooks are in
+  **dotnet-configuration-resilience**). You will
+  rarely set it, but you must **count** it: a
   positional call that skips it puts your `CancellationToken` where a `RequestOptions?` is expected, and the
   call fails to compile with `CS1503: Argument N: cannot convert from 'System.Threading.CancellationToken'
   to '{RootNamespace}.Core.RequestOptions?'`. Pass `cancellationToken:` by name and the problem cannot arise.
@@ -120,14 +124,14 @@ var body = new {RequestType}
 
 ## Enums
 
-Enums are `OpenStringEnum<T>` / `OpenIntEnum<T>` records, not C# enums: use the static constants
+Enums are `OpenStringEnum<T>` / `OpenIntEnum<T>` classes, not C# enums: use the static constants
 (`{EnumType}.SomeConstant`). There is no `FromValue`; resolve a raw value with
 `{EnumType}.TryGetKnownValue(value, out var known)`. See **dotnet-models**.
 
 ## Union types, collections, and dates
 
 Some properties are not plain scalars: polymorphic `OneOf`/`AnyOf` unions (built with **factory methods**,
-not object-initializers, and read via `TryGet…`), `IReadOnlyList`/`IReadOnlyDictionary` collections, and
+not object-initializers, and read via `TryGet…` or `Match`), `IReadOnlyList`/`IReadOnlyDictionary` collections, and
 `DateTimeOffset` dates. If a request property or response field is one of these, see **dotnet-models** for
 how to construct and read it.
 
@@ -142,7 +146,7 @@ var response = await client.{ApiGroup}.{Operation}(
 > **Wrap the call in error handling — a non-2xx response *throws*, it is not signalled by the return value.**
 > The bare `await` above shows only the happy path; on an API error the call throws `ApiException<TError>`.
 > Before writing a real call, **load `dotnet-error-handling`** for how to wrap it — the `try/catch` shape and
-> which `TError` to catch per operation — or use the non-throwing `{Operation}Result` variant (below).
+> which `TError` to catch per operation — or use the non-throwing `{Operation}AsResult` sibling (below).
 
 **Each operation's return type varies** — the shape, and even the type's name, differ by operation. The
 contract sheet's response-envelope column names the return type and the inner fields to read (grounded from the SDK map/source); handle it accordingly. The cases you'll meet:
@@ -168,7 +172,7 @@ contract sheet's response-envelope column names the return type and the inner fi
   bounds the read, and a drop while you read throws a raw `IOException` from your read, not
   `SdkConnectionException`.
 
-A non-throwing **`{Operation}Result`** sibling may exist — see **dotnet-error-handling**.
+Every operation also has a non-throwing **`{Operation}AsResult`** sibling — see **dotnet-error-handling**.
 
 ## Cancellation
 

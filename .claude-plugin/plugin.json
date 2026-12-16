@@ -1,16 +1,21 @@
 {
-  "name": "wm-v4",
-  "displayName": "wm-v4",
-  "version": "0.0.1",
-  "description": "Integrate and consume the APIMatic-generated Walmart APIs SDK — bundled skills for C#/.NET, Python, TypeScript.",
+  "name": "apimatic-walmart-v4",
+  "displayName": "Walmart V4",
+  "version": "0.0.4",
+  "description": "Integrate the Walmart Marketplace V4 APIs through the APIMatic-generated SDK, and migrate Walmart V3 code to V4 with the bundled V3 → V4 migration guide — skills for C#/.NET, Python, TypeScript.",
   "author": {
     "name": "Moiz Gillani",
     "email": "moiz.gillani@apimatic.io"
   },
   "license": "MIT",
+  "repository": "https://github.com/sdks-io/walmart-plugin",
   "skills": [
     "./skills/dotnet",
     "./skills/python",
-    "./skills/typescript"
+    "./skills/typescript",
+    "./skills/migration"
+  ],
+  "agents": [
+    "./scoped/agents/walmart-apis-planner.md"
   ]
 }

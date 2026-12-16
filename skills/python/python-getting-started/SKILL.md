@@ -14,54 +14,48 @@ This page owns the SDK's *identity and surface* (install, imports, controllers, 
 | Fact | Value |
 | --- | --- |
 | API | Walmart APIs |
-| Distribution name (what you install) | `apimatic-wm-v4-sdk` |
+| Distribution name (what you install) | `walmart-apis` — **not on any package index**; installed from source (see *Install*) |
 | Import root (what you import) | `walmart_apis` — not the string you install |
-| Source repository | https://github.com/sdks-io/apimatic-wm-v4-python-sdk |
-| Source branch | `main` |
-| Version | `1.0` — re-verify this page after a version bump |
+| SDK source | `sdk/python/` inside this plugin — generated with it, nothing to clone |
+| Version | `v4` — re-verify this page after a version bump |
 | Sync client class | `WalmartApisClient` (alias `Client`) |
 | Async client class | `AsyncWalmartApisClient` (alias `AsyncClient`) |
-| Client construction | **keyword-only**: `environment` · `base_url` · `timeout` (default `30.0`) · `retry_options` · `logging_options` · `basic_auth` · `bearer_auth` · `access_token`, and the transport override — `custom_http_client` on the sync client, `custom_async_http_client` on the async one (the names differ) |
-| Auth | HTTP **Basic** — set `basic_auth` · **Bearer** token — set `bearer_auth` · **API key** in the `WM_SEC.ACCESS_TOKEN` header — set `access_token` |
-| Environments | 2 environments selected by `environment` (default `"production"`), overridable with `base_url` |
+| Client construction | **keyword-only**: `server_config` · `timeout` (default `30.0`) · `retry_options` · `logging_options` · `hooks` · `seller_auth_authorization_code` · `seller_auth_authorization_code_token_source` · `seller_auth_client_credentials` · `seller_auth_client_credentials_token_source` · `basic_client_auth` · `seller_auth` · `seller_auth_token_source`, and the transport override — `custom_http_client` on the sync client, `custom_async_http_client` on the async one (the names differ) |
+| Auth | **OAuth 2.0** authorization code — set `seller_auth_authorization_code` · **OAuth 2.0** client credentials — set `seller_auth_client_credentials` · HTTP **Basic** — set `basic_client_auth` · **OAuth 2.0** client credentials — set `seller_auth` |
+| Environments | one environment; 6 named servers configured through `server_config` |
 | Base-URL config | `ServerConfig` (`walmart_apis/server/server_config.py`) |
 | Python floor | **`>=3.10`** (classifiers list `3.10–3.14`) |
 | Runtime dependencies | `httpx2 (>=2.13.1,<3.0.0)` · `certifi (>=2024.7.4)` · `pydantic[email] (>=2.11.0,<3.0.0)` · `typing-extensions (>=4.13.0,<5.0.0)` |
 | Typing | ships `py.typed` — **a type error against this SDK is a real contract violation, not noise** |
-| Surface | 117 operations across 29 controllers · 960 models · 8 unions · 188 enums · 85 per-operation error unions |
+| Surface | 190 operations across 32 controllers · 497 models · 0 unions · 140 enums · 190 per-operation error unions |
 
-## Install
+## Install — from the copy in this plugin
 
-Into the same environment your project runs in, install the distribution from its package index:
+Into the same environment your project runs in, install the distribution from the copy inside this plugin, at `sdk/python/` relative to the plugin root (the directory holding `skills/`) — it is not published to a package index:
 
 ```bash
-pip install apimatic-wm-v4-sdk
+pip install <plugin-root>/sdk/python/
 python -c "import walmart_apis, pathlib; print(pathlib.Path(walmart_apis.__file__).parent)"
 ```
 
 **Run the second line too.** A `pip install` that reports success is not proof the SDK is importable where your project runs. If the probe raises `ModuleNotFoundError`, the install went into a different interpreter: re-run it through the one your project uses (`python -m pip install …`) and probe again. If it prints a path whose contents are not this SDK, what you installed is not this distribution.
 
-An index name can belong to an unrelated project — install it from its own repository instead, at <https://github.com/sdks-io/apimatic-wm-v4-python-sdk>:
-
-```bash
-pip install "apimatic-wm-v4-sdk @ git+https://github.com/sdks-io/apimatic-wm-v4-python-sdk.git@main"
-```
-
-Install it as a package, into site-packages. Do not vendor its source into your project, add its directory to `sys.path`, or install it editable (`-e`) from a throwaway clone — an editable install points at that directory, so deleting the clone breaks every import.
+Install it as a package, into site-packages. Do not vendor its source into your project, add its directory to `sys.path`, or install it editable (`-e`) from the plugin's copy — an editable install points at that directory, so the next regeneration of this plugin, which replaces that directory wholesale, breaks every import.
 
 ## Imports — the package splits its surface across four modules
 
 Python does not re-export child modules transitively, so `from walmart_apis import models` alone does **not** make enums, error unions, or runtime types reachable. Import each kind of type from the module that owns it.
 
-`walmart_apis/__init__.py` exports exactly 6 names beside the `walmart_apis.models` subpackage it re-exports:
+`walmart_apis/__init__.py` exports exactly 7 names beside the `walmart_apis.models` subpackage it re-exports:
 
 ```python
 from walmart_apis import (
     AsyncClient,
     AsyncWalmartApisClient,
     Client,
-    Environment,
     ServerConfig,
+    ServerConfigDict,
+    ServerConfigOrDict,
     WalmartApisClient,
 )
 ```
@@ -71,61 +65,83 @@ Everything else comes from its own subpackage:
 | What you need | Where it lives |
 | --- | --- |
 | Domain models, their `…Dict` companions | `walmart_apis.models` |
-| Enums (and their open `…OrStr` aliases) | `walmart_apis.models.enums` |
-| `ApiError` · `RawError` · `ApiResult` · `RequestOptions` · `BasicAuthCredentials` · `HttpClient` · `SdkBaseModel` · `UNSET` · `Optional` · `FileInput` · `AsyncFileInput` · `NamedFile` · `BinaryContent` · `AsyncBinaryContent` · `BinaryReader` · `AsyncBinaryReader` · `FileResponse` · `AsyncFileResponse` | `walmart_apis.core` |
-| Per-operation error *unions* | `walmart_apis.errors` (`GetReturnsErrorBody`, …) |
+| Enums (and their open `…OrStr`/`…OrInt` aliases) | `walmart_apis.models.enums` |
+| `SdkError` · `ApiError` · `RawError` · `ApiResult` · `RequestOptions` · `AuthorizationCodeCredentials` · `ClientCredentials` · `BasicAuthCredentials` · `HttpClient` · `SdkBaseModel` · `UNSET` · `Optional` · `FileInput` · `AsyncFileInput` · `NamedFile` · `BinaryContent` · `AsyncBinaryContent` · `BinaryReader` · `AsyncBinaryReader` · `FileResponse` · `AsyncFileResponse` | `walmart_apis.core` |
+| Per-operation error *unions* | `walmart_apis.errors` (`CreateWarrantyErrorBody`, …) |
 
 `walmart_apis.core` re-exports its whole public surface, so import from `…core` rather than from the private modules beneath it (`…core.results`, `…core.exceptions`, `…core.auth.schemes`).
 
-## Environments
+## Servers — one config object, several servers
 
-The constructor takes an `environment` keyword — a **string literal alias**, not an enum — followed by `base_url`. The declared environments and the base URL each resolves to:
+This SDK has 6 named servers and a single environment, so the constructor takes `server_config: ServerConfigOrDict | None = None` rather than a bare `base_url`. Each server is a field on that config:
 
-| `environment=` | Base URL | Hosting |
-| --- | --- | --- |
-| `"production"` *(default)* | `https://marketplace.walmartapis.com` | — |
-| `"sandbox"` | `https://sandbox.walmartapis.com` | — |
+| Server field | Base URL |
+| --- | --- |
+| `default` | `https://marketplace.walmart.com/seller` |
+| `secondary` | `https://sandbox.marketplace.walmart.com/seller` |
+| `auth_server` | `https://login.account.wal-mart.com` |
+| `default_catalog_items` | `https://marketplace.walmart.com/seller/v1` |
+| `secondary_catalog_items` | `https://sandbox.marketplace.walmart.com/seller/v1` |
+| `access_token_server` | `https://marketplace.walmart.com/seller/v4/auth` |
 
 Consequences to state on every contract sheet that touches configuration:
 
-- Omitting `environment` gives you **`"production"`**, silently — not necessarily production.
-- `base_url` overrides the environment's URL entirely when both are passed.
+- Omitting `server_config` falls through to the config's own defaults rather than writing `None` over them.
+- The token endpoint (`/v4/auth/token`) resolves against the `default` server rather than a client-wide base URL, so `server_config` is what moves token traffic.
+- The token endpoint (`/token`) resolves against the `access_token_server` server rather than a client-wide base URL, so `server_config` is what moves token traffic.
 - `ServerConfig` is a frozen pydantic model with `extra="forbid"`: a misspelled keyword raises `ValidationError` at construction rather than being ignored.
 - `timeout` is validated too — the base client raises `ValueError` for any non-positive value.
 
-## Auth pattern (three schemes)
+## Auth pattern (four schemes)
 
-HTTP Basic authentication, exposed as the client's `basic_auth=` keyword taking `BasicAuthCredentials` **or a plain dict**.
+OAuth 2.0 authorization code, exposed as the client's `seller_auth_authorization_code=` keyword taking `AuthorizationCodeCredentials` **or a plain dict**. The client fetches and caches the bearer token itself, lazily, from `/v4/auth/token` on the `default` server.
+
+```python
+from walmart_apis import Client
+from walmart_apis.core import AuthorizationCodeCredentials
+
+def prompt(url: str) -> str:
+    return input(f"Open {url}, then paste the code: ")
+
+client = Client(seller_auth_authorization_code=AuthorizationCodeCredentials(client_id="…", client_secret="…", redirect_uri="…", prompt_for_authorization_code=prompt))
+client = Client(seller_auth_authorization_code={"client_id": "…", "client_secret": "…", "redirect_uri": "…", "prompt_for_authorization_code": prompt})   # equivalent
+```
+
+OAuth 2.0 client credentials, exposed as the client's `seller_auth_client_credentials=` keyword taking `ClientCredentials` **or a plain dict**. Left unset in code, it is read from `WALMART_APIS_SELLER_AUTH_CLIENT_CREDENTIALS_CLIENT_ID`, `WALMART_APIS_SELLER_AUTH_CLIENT_CREDENTIALS_CLIENT_SECRET` and `WALMART_APIS_SELLER_AUTH_CLIENT_CREDENTIALS_SCOPES`. The client fetches and caches the bearer token itself, lazily, from `/v4/auth/token` on the `default` server.
+
+```python
+from walmart_apis import Client
+from walmart_apis.core import ClientCredentials
+
+client = Client(seller_auth_client_credentials=ClientCredentials(client_id="…", client_secret="…"))
+client = Client(seller_auth_client_credentials={"client_id": "…", "client_secret": "…"})   # equivalent
+```
+
+HTTP Basic authentication, exposed as the client's `basic_client_auth=` keyword taking `BasicAuthCredentials`, **a plain dict**, or a function returning `BasicAuthCredentials` that the SDK calls on every request and that never returns `None`. Left unset in code, it is read from `WALMART_APIS_BASIC_CLIENT_AUTH_USERNAME` and `WALMART_APIS_BASIC_CLIENT_AUTH_PASSWORD`.
 
 ```python
 from walmart_apis import Client
 from walmart_apis.core import BasicAuthCredentials
 
-client = Client(basic_auth=BasicAuthCredentials(username="…", password="…"))
-client = Client(basic_auth={"username": "…", "password": "…"})   # equivalent
+client = Client(basic_client_auth=BasicAuthCredentials(username="…", password="…"))
+client = Client(basic_client_auth={"username": "…", "password": "…"})   # equivalent
 ```
 
-A bearer token, exposed as the client's `bearer_auth=` keyword taking a plain string.
+OAuth 2.0 client credentials, exposed as the client's `seller_auth=` keyword taking `ClientCredentials` **or a plain dict**. Left unset in code, it is read from `WALMART_APIS_SELLER_AUTH_CLIENT_ID`, `WALMART_APIS_SELLER_AUTH_CLIENT_SECRET` and `WALMART_APIS_SELLER_AUTH_SCOPES`. The client fetches and caches the bearer token itself, lazily, from `/token` on the `access_token_server` server.
 
 ```python
 from walmart_apis import Client
+from walmart_apis.core import ClientCredentials
 
-client = Client(bearer_auth="<bearer_auth>")
+client = Client(seller_auth=ClientCredentials(client_id="…", client_secret="…"))
+client = Client(seller_auth={"client_id": "…", "client_secret": "…"})   # equivalent
 ```
 
-An API key sent as the `WM_SEC.ACCESS_TOKEN` header, exposed as the client's `access_token=` keyword taking a plain string.
-
-```python
-from walmart_apis import Client
-
-client = Client(access_token="<access_token>")
-```
-
-**Every credentials keyword is optional** — omit it and requests go out unauthenticated, with nothing failing at construction; `python-authentication` covers how to catch that, and what a *failed token fetch* raises.
+**Every credentials keyword is optional at construction** — but an operation that requires one you omitted raises `AuthSchemeError` before anything is sent, naming the keyword; only an operation whose map **Auth** bullet says `optional` goes out without it. `python-authentication` covers credential functions, scopes, the one `401` re-send, and what a *failed token fetch* raises.
 
 ## Controllers
 
-29 controllers, reached as `client.<attr>`. Every controller has an `Async…` peer whose operations are identical in name and parameters and differ solely by being awaited — state that once on the sheet rather than a row per async operation. `sdk-map.md`'s **Operations — by controller** table lists each controller's attribute, classes and operation count, and links its page (`map/operations/<controller>.md`), one block per operation.
+32 controllers, reached as `client.<attr>`. Every controller has an `Async…` peer whose operations have the same names and parameter names and are awaited, their `request_options` being `AsyncRequestOptionsOrDict` — state that once on the sheet rather than a row per async operation. `sdk-map.md`'s **Operations — by controller** table lists each controller's attribute, classes and operation count, and links its page (`map/operations/<controller>.md`), one block per operation.
 
 ## SDK map — look up first, open the module second
 
@@ -134,15 +150,11 @@ The SDK ships a generated map at its **root** — the directory holding `pyproje
 - **`sdk-map.md`** — the index: constructor keywords, the error model (`ApiError` / `ApiResult` / `RawError`, Case A vs Case B), where models, enums and error aliases live, servers and auth, and links to the operations pages.
 - **`map/operations/<controller>.md`** — one `###` block per operation: verb and route, signature, parameter roles and wire names, both return types, error arms with the status each maps from, and a **Type sources** table naming the module of every *generated* type it mentions.
 
-**Installing the distribution does not give you the map.** `pyproject.toml` ships the `walmart_apis/` package only, so `sdk-map.md` and `map/operations/` are absent from the installed package — they live in the SDK's own source tree, at the root of its repository, <https://github.com/sdks-io/apimatic-wm-v4-python-sdk>, in lockstep with the code the map describes — clone it to a temporary directory, outside the project repo:
+**Installing the distribution does not give you the map.** `pyproject.toml` ships the `walmart_apis/` package only, so `sdk-map.md` and `map/operations/` are absent from the installed package — they live in the SDK's own source tree, which **ships in this plugin** at `sdk/python/`, beside the source the installed package was built from, in lockstep with the code the map describes — there is nothing to clone.
 
-```bash
-git clone --depth 1 --branch main https://github.com/sdks-io/apimatic-wm-v4-python-sdk
-```
+Confirm the map comes from the release you installed before you read anything out of it: the copy in this plugin was generated in the same pass as these skills; if the plugin has been updated since you installed, re-run `pip install --force-reinstall --no-deps <plugin-root>/sdk/python/` so the installed package matches it. A map read from any other release describes code you do not have.
 
-Confirm the map comes from the release you installed before you read anything out of it: the clone above is pinned to `main`, the branch this SDK is released from — the repository's default branch may carry a different version. A map read from any other release describes code you do not have.
-
-Every `Source` path on the map is relative to that SDK root, so `walmart_apis/models/account_configs10.py` opens as written from there — and the same path resolves inside the installed package, which is where you read a module's body once the map has named it.
+Every `Source` path on the map is relative to that SDK root, so `walmart_apis/models/access_point.py` opens as written from there — and the same path resolves inside the installed package, which is where you read a module's body once the map has named it.
 
 **The map is the locator; the source modules are the shapes.** Read the map first — an operation's signature, route, parameter roles and return types, the client's constructor keywords, the `timeout` default, the members of `ApiError` / `Success` / `Failure` / `RawError`, each operation's error union with the status each arm maps from, base-URL and auth wiring, and which module declares a type are all answered there; don't open a module for them. Open the one module the map names only for what it leaves out: a model's members, an enum's values, a field's wire alias. The map says so itself — *"Shapes live only in the source … Never grep for a type."*
 
@@ -160,9 +172,10 @@ For everything the map leaves out, and the full body behind a map row, read the 
 | Client construction, keywords, controller wiring | `client.py`, `async_client.py`, `base_client.py` |
 | Timeout default and validation | `base_client.py` (`DEFAULT_TIMEOUT = 30.0`) |
 | The request/response pipeline, 401 handling, 2xx-vs-error split | `core/raw_client.py` |
-| Exception shape (`ApiError.error`, `.status_code`, `.headers`) | `core/exceptions.py` |
+| Exception family (`SdkError` and its members; `ApiError.error`, `.status_code`, `.headers`) | `core/exceptions.py` |
 | `Success`/`Failure`/`RawError` | `core/results.py` |
 | Per-call overrides | `core/request_options.py` |
+| Request and response hooks | `core/hooks.py` |
 | Logging options, levels and masking | `core/logging.py` |
 | `UNSET`, `Optional`, `OptionalNullable` | `core/optionality.py` |
 | Model base config, `to_dict`/`to_json` | `core/models.py` |
@@ -193,7 +206,7 @@ Before you write the code for each step, load the named companion skill — even
 1. **Client construction & lifetime** — load **python-client-initialization** before you write `Client(...)` or `AsyncClient(...)`.
 2. **Authentication** — load **python-authentication** before you set credentials.
 3. **Calling an endpoint** — load **python-calling-endpoints** before the first `client.<controller>.<operation>(...)` call. A multipart body is **one flat parameter list** — every field, JSON part and file is its own parameter, and an optional part is omitted with `None` rather than by a second call shape. Load **python-file-handling** before you pass a file position anything but a `Path`.
-4. **Models** — load **python-models** the moment a request/response member is not a plain string or number.
+4. **Models** — load **python-models** the moment a request/response member is not a plain string or number. A model's extras for unknown fields are read through `additional_properties`, a spec property of that name becomes `additional_properties_value`, and a model whose schema says `additionalProperties: false` refuses every extra — confirm it in the model's file.
 5. **Error handling** — load **python-error-handling** before you write any `try/except`.
 6. **Configuration & resilience** — load **python-configuration-resilience** when you set the base URL, timeouts, retries, proxies, TLS, or logging.
 7. **Testing** — load **python-testing** before you stub the SDK.
@@ -204,17 +217,17 @@ Beyond the usual signatures and model members, a Python sheet is incomplete with
 
 1. **Sync or async** — the client class, where it is held, and its `close()`/`aclose()`.
 2. **The keyword-only boundary** for each operation: what is positional (each required parameter without a fixed value, path → query → header → body) and what sits after `*`. Every keyword-only parameter has a real default, so write no defensive `None`s.
-3. **The file positions** — `inventory_api.update_bulk_inventory` · `shipment_protection.submit_additional_info` · `shipment_protection.submit_claim` · `walmart_seller_fulfilled.walmart_plus_enrollment`, each annotated `FileInput` on the sync client and `AsyncFileInput` on the async one, with `list[…]` for an array part. What those admit is wider than the annotation shows and **never a `str`**, and the arm you pick decides what stays resident, who closes your handle and what the file is called on the wire — so the sheet cites **python-file-handling** for the row rather than restating it.
-4. **The 2 operations that return `None`** — the map's **Returns (parsed)** bullet says which. Their raw peers are `ApiResult[None, …]`, so `with_raw_response` is the only way to observe the status code.
-5. **The 5 operations that return a file** — `feeds_api.get_feed_error_report` · `reports_api.get_recon_report` · `reports_api.get_recon_report_v1` · `ship_with_walmart.get_scan_form_by_manifest_id` · `shipment_protection.download_claim_documents`. The payload is `FileResponse` (`AsyncFileResponse` on the async client) with its body unread and its connection still held, so the sheet names the consuming call and where it is closed:
+3. **The file positions** — `feeds.create_feed`, each annotated `FileInput` on the sync client and `AsyncFileInput` on the async one, with `list[…]` for an array part. What those admit is wider than the annotation shows and **never a `str`**, and the arm you pick decides what stays resident, who closes your handle and what the file is called on the wire — so the sheet cites **python-file-handling** for the row rather than restating it.
+4. **The 7 operations that return `None`** — the map's **Returns (parsed)** bullet says which. Their raw peers are `ApiResult[None, …]`, so `with_raw_response` is the only way to observe the status code.
+5. **The 4 operations that return a file** — `feeds.get_feed_document` · `reconciliation.download_reconciliation_report` · `reports.download_new_report` · `reports.download_old_report`. The payload is `FileResponse` (`AsyncFileResponse` on the async client) with its body unread and its connection still held, so the sheet names the consuming call and where it is closed:
    1. `save_to(...)` · `read()` · a drained `iter_bytes()` — each consumes and closes. Getting it wrong leaks a connection rather than raising, so the row cites **python-file-handling** for the lifecycle: the async spellings, the single-use rule, and the warning an abandoned response emits.
    2. The raw peer observes the status and headers only — a `Success` carries no body of its own, because on a download the body *is* the payload.
 6. **Required vs `UNSET`** for every model member the task sets.
-7. **The `ApiError.error` union** for each operation in scope, copied from the **Error arms** bullet of its block in `map/operations/` — this SDK has **86 typed error bodies** across 117 operations, so never assume an arm is shared. Every union ends in `RawError`; an operation with no typed arm is `RawError` alone. An arm that is not a class (`Any`, `list[...]`, `dict[...]`) is not an `isinstance` target: narrow the class arms first, then branch on `e.status_code` for what remains.
-8. **That a decode failure raises `ValidationError`/`ValueError`, not `ApiError`, in both response modes. And that the 2xx path declares at least one required member on 9 return types, so a truncated body fails to decode there and passes silently everywhere else.** Any sheet row for a call whose result is used must name the members the implementer has to assert on.
+7. **The `ApiError.error` union** for each operation in scope, copied from the **Error arms** bullet of its block in `map/operations/` — this SDK has **5 typed error bodies** across 190 operations, so never assume an arm is shared. Every union ends in `RawError`; an operation with no typed arm is `RawError` alone. An arm that is not a class (`Any`, `list[...]`, `dict[...]`) is not an `isinstance` target: narrow the class arms first, then branch on `e.status_code` for what remains.
+8. **That a decode failure raises `ResponseDecodeError`, not `ApiError`, in both response modes. And that the 2xx path declares at least one required member on 68 return types, so a truncated body fails to decode there and passes silently everywhere else.** Any sheet row for a call whose result is used must name the members the implementer has to assert on.
 9. **Retries are on by default** — the sheet says whether this integration keeps, tunes (`retry_options`) or disables them (`max_retries` set to `0`), and for which methods; a write is retried only when the policy names its method.
 10. **Whether logging is on, and how loud** — the sheet says whether this integration raises the `walmart_apis` logger, which `logging_options` dumps it turns on — a JSON body is logged as sent — and any per-call `log_level`.
 11. **What limits a whole call.** `timeout` limits only each wait (`python-configuration-resilience`). In async code, state the budget and the one place `asyncio.wait_for` enforces it for every call, and what the boundary returns for its `asyncio.TimeoutError`; in sync code, say there is none.
-12. **Which environment the `environment` keyword selects**, because omitting it is silently `"production"` of the 2 declared.
+12. **Which server each call resolves against**, set through `server_config`.
 13. A **REQUIRED READING** block naming the `python-*` companions that govern the steps, with `MUST load` pointers.
 

@@ -1,6 +1,6 @@
 ---
 name: python-error-handling
-description: Load before writing any try/except around an APIMatic-generated Python SDK call, an exception-translation layer or error middleware. Covers the single ApiError and its per-operation error union, narrowing with isinstance or match, with_raw_response, and the decode, transport (httpx2) and token-fetch failures that are not ApiError.
+description: Load before writing any try/except around an APIMatic-generated Python SDK call, an exception-translation layer or error middleware. Covers the SdkError family — ApiError and its per-operation error union, ResponseDecodeError, SdkConnectionError / SdkTimeoutError and AuthSchemeError — narrowing with isinstance or match, and with_raw_response.
 ---
 
 # Error handling for an APIMatic Python SDK
@@ -10,11 +10,24 @@ description: Load before writing any try/except around an APIMatic-generated Pyt
 > source.
 
 Operations **raise on non-2xx responses** by default (for a non-raising alternative, see the
-**`with_raw_response`** section below). The raised type is always `ApiError` — there is exactly one
-exception class in these SDKs, and the variation lives entirely in the payload it carries.
+**`with_raw_response`** section below). Everything the SDK raises for a call derives from one root,
+`SdkError`, so one `except SdkError` covers any number of calls:
+
+| Exception | Raised when | Attributes beyond `method`, `url` |
+|---|---|---|
+| `ApiError[E]` | an error status (parsed mode only) | `error`, `status_code`, `headers` |
+| `ResponseDecodeError` | a body, 2xx or documented error, its declared type rejects | `status_code`, `headers` |
+| `SdkConnectionError` | no usable response: the send failed after the retries, or the body read failed | — |
+| `SdkTimeoutError` (a `SdkConnectionError`) | the connection failure that was a timeout | `timeout` |
+| `AuthSchemeError` | a credential that could not be applied | `scheme_failures` |
+
+Every member names the call (`e.method`, and `e.url`, the path rendered with no query) and keeps what
+caused it, as the library or pydantic raised it, on `e.__cause__`. `ApiError` and `ResponseDecodeError`
+are **siblings**: `except ApiError` never catches a 2xx that broke its contract, and
+`except (ApiError, ResponseDecodeError)` spells "the server answered".
 
 ```python
-from {root_package}.core import ApiError, RawError
+from {root_package}.core import ApiError, RawError, SdkError
 ```
 
 `ApiError` is generic in its payload (`ApiError[E]`), but you catch it **unparametrized**. A runtime
@@ -23,7 +36,7 @@ failure and you narrow on `e.error` afterwards.
 
 ## Catch the exception
 
-`ApiError` carries three things:
+`ApiError` carries three things beyond the call:
 
 | Attribute | Type | Notes |
 |---|---|---|
@@ -32,7 +45,8 @@ failure and you narrow on `e.error` afterwards.
 | `e.headers` | `Mapping[str, str]` | The response head, keys lowercased. |
 
 **`str(e)` and `repr(e)` deliberately omit the body**, so response bodies stay out of logs and
-tracebacks: they render as `HTTP 422: {TypedError}` — the status and the payload's *type name* only. A
+tracebacks: `str(e)` is the call and the status, `GET https://host/path returned 404 (Not Found)`, and
+`repr(e)` the status and the payload's *type name*. A
 handler that logs `str(e)` and nothing else discards every diagnostic; read `.error` and log the
 fields you choose.
 
@@ -125,19 +139,20 @@ match client.{Group}.with_raw_response.{Operation}(...):
 
 On the failure path `ApiError` already carries the status and headers, so choosing this mode there is
 about whether you want an exception — use it when a non-2xx is an expected outcome. **It is not
-exception-free**: a decode failure and a failed token fetch raise in both modes (next section). Map a
+exception-free**: the rest of the family — a decode, connection or authentication failure — raises in
+both modes (next section). Map a
 `Failure` through the same function as the raising path — see *Guarding every call site*.
 
 ## The failures that are not `ApiError`
 
-Each of these reaches your boundary without matching `except ApiError`.
+Each of these reaches your boundary without matching `except ApiError`, and each is an `SdkError`.
 
-### Decode failures — and they bypass *both* response modes
+### Decode failures — `ResponseDecodeError`, in *both* response modes
 
-If a body does not deserialize, decoding raises `pydantic.ValidationError` (a subclass of
-`ValueError`), or a plain `ValueError` when the body is not JSON at all — in both response modes:
-`with_raw_response` does **not** convert it into a `Failure`. It arrives from two directions that mean
-opposite things:
+If a body does not deserialize, the call raises `ResponseDecodeError` — pydantic's `ValidationError`,
+or the parser's `ValueError` for a body that is not JSON at all, is its `__cause__` — in both response
+modes: `with_raw_response` does **not** convert it into a `Failure`. Its `status_code` tells apart two
+cases that mean opposite things:
 
 - **A 2xx whose body drifted** → the call may well have *succeeded* server-side and you cannot read
   the result. The outcome is **unknown** (a 5xx at your boundary). For a write, re-read state rather
@@ -155,7 +170,7 @@ value = client.{Group}.{Operation}(...)   # 200 with a truncated or empty body
 value.{member}                            # UNSET — not an exception, not None
 ```
 
-A `ValidationError` on a 2xx means a *type* mismatch or a non-JSON body, not an absent field. Guard the
+A `ResponseDecodeError` on a 2xx means a *type* mismatch or a non-JSON body, not an absent field. Guard the
 members you depend on, immediately after every call that matters:
 
 ```python
@@ -167,12 +182,12 @@ if value.{member} is UNSET:
 For a write, an absent identifier is "outcome unknown" like a decode failure — the call may have taken
 effect and you cannot name what it created. Nothing in the SDK does this for you.
 
-### Transport failures — the HTTP library's exceptions, unwrapped
+### Connection failures — `SdkConnectionError`, the library's exception on `__cause__`
 
 Connection refused, DNS failure, TLS error, dropped socket and timeouts reach you — after the last
-attempt — as the `httpx2` exception itself, not wrapped. `httpx2.HTTPError` is the base of all of them,
-timeouts included, so a lone `except httpx2.HTTPError` merges two opposite facts. Whether the request
-reached the server is a property of the exception class:
+attempt — as `SdkConnectionError`, with the `httpx2` exception on `__cause__`; a timeout is its leaf
+`SdkTimeoutError`, whose `timeout` is the window that elapsed. Whether the request reached the server
+is a property of the **cause's** class:
 
 | exception | did the request reach the server? | outcome |
 | --- | --- | --- |
@@ -184,28 +199,27 @@ reached the server is a property of the exception class:
 | `httpx2.WriteTimeout` | **maybe** — sending was interrupted mid-body | **unknown** |
 | `httpx2.RemoteProtocolError` | **maybe** — the peer closed after the request went out | **unknown** |
 
-`ConnectTimeout`, `PoolTimeout` and `ReadTimeout` are all `httpx2.TimeoutException` yet fall on
-**opposite sides of this table**, so split on whether the request was ever sent — the never-sent tuple
-**first**, since `httpx2.RequestError` is its base and would otherwise swallow it:
+`ConnectTimeout`, `PoolTimeout` and `ReadTimeout` all arrive as `SdkTimeoutError` yet fall on
+**opposite sides of this table**, so `except SdkTimeoutError` does not split them — test `__cause__`:
 
 ```python
 import httpx2
+from {root_package}.core import SdkConnectionError
 
-except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout, httpx2.ProxyError) as e:
-    # Nothing reached the provider. Fail the operation outright; there is nothing to reconcile.
-    ...
-except httpx2.RequestError as e:
-    # It may have landed. Record the outcome as UNKNOWN and reconcile before any retry.
-    ...
+NEVER_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout, httpx2.ProxyError)
+
+except SdkConnectionError as e:
+    if isinstance(e.__cause__, NEVER_SENT):
+        ...   # Nothing reached the provider. Fail the operation outright; there is nothing to reconcile.
+    else:
+        ...   # It may have landed. Record the outcome as UNKNOWN and reconcile before any retry.
 ```
 
-Catch `httpx2.RequestError`, not `httpx2.HTTPError`, in that second arm: `HTTPError` also covers
-`HTTPStatusError`, a **complete response**. `PoolTimeout` — the saturated-pool failure, arriving in
-bulk under load — was never sent; marking it unknown floods reconciliation with requests that never
-left.
-
-With a custom transport (`python-client-initialization`), *its* exceptions arrive instead and this
-ladder needs revisiting.
+A `__cause__` of `None` (a custom transport that chained nothing) falls to the unknown arm, the safe
+one. `PoolTimeout`, the saturated-pool failure that arrives in bulk under load, was never sent;
+marking it unknown floods reconciliation with requests that never left. A custom transport
+(`python-client-initialization`) raises this family too, with *its* library's classes on `__cause__`,
+so `NEVER_SENT` needs those.
 
 ### A streamed download moves the failure out of the call
 
@@ -217,24 +231,24 @@ lifecycle, async included):
 ```python
 f = client.{group}.{operation}(...)      # returns on the head; nothing is downloaded yet
 try:
-    f.save_to("out.bin")                 # the transport failure surfaces here
-except httpx2.RequestError:
+    f.save_to("out.bin")                 # the connection failure surfaces here
+except SdkConnectionError:
     ...
 ```
 
 ### An event stream raises from the loop
 
 An operation that returns an event stream succeeds as soon as the head arrives, like a download. What
-follows raises from the **loop**: a frame the event type rejects raises pydantic's `ValidationError`
-after the stream has closed, an oversized event or bad UTF-8 raises `ValueError`, and a dropped or
-stalled connection raises `httpx2.RequestError` — there is no SSE exception class.
+follows raises from the **loop**: a frame the event type rejects, an oversized event or bad UTF-8
+raises `ResponseDecodeError` after the stream has closed, and a dropped or stalled connection raises
+`SdkConnectionError` — there is no SSE-specific class.
 `python-event-streams` has the full table.
 
 ### A paginator raises from the loop
 
 A paginated operation sends nothing at the call — it returns a `Paginator` — so its failures arrive
-while iterating. Item iteration raises `ApiError` at the failed page, after every item before it, in
-both response modes: **wrap the `for`, not the call**.
+while iterating. Parsed item iteration raises `ApiError` at the failed page, after every item before
+it: **wrap the `for`, not the call**.
 
 ```python
 try:
@@ -244,31 +258,48 @@ except ApiError as e:
     ...
 ```
 
-The one view that never raises for an API error is the raw `iter_pages()`: it yields each page's
-`ApiResult`, and a `Failure` is the last one it yields, so the walk ends there without an exception.
-Decode and transport failures still raise from either loop, and a link walk raises `ValueError` on a
-next link to a different origin.
+Raw mode never raises for an API error. Iterating the raw paginator for items yields the items of
+every successful page and ends at the failed one; `iter_pages()` yields each page's `ApiResult`, and
+a `Failure` is the last one it yields, so the walk ends there with the error body and no exception.
+`ResponseDecodeError` and `SdkConnectionError` still raise from either loop, and a link walk raises
+`ValueError` on a next link to a different origin.
 
-### Authentication failures wear the same exception
+### Authentication failures — `AuthSchemeError`
 
-A failed token fetch raises `ApiError` — but its payload is `OAuthProviderError | RawError`, **not**
-the operation's union. Two consequences:
+A credential that could not be applied raises `AuthSchemeError`, naming **your** call, not the token
+endpoint's, so an `except ApiError` around the call never catches a token endpoint's `401`. The
+scheme's own failure is `__cause__`, and every failure is in `scheme_failures`:
+
+| `e.__cause__` | What happened |
+|---|---|
+| `ApiError` (its `error` a `RawError`) | the token endpoint refused; the RFC 6749 `error` code is in `e.__cause__.error.json()` |
+| `SdkConnectionError` | the token endpoint could not be reached |
+| `ResponseDecodeError` | the token endpoint answered with a body it should not have |
+| `AnySchemesError` | every configured member of an OR requirement raised |
+| `ValueError` | a credential the operation requires is not configured, in code or the environment (the message names the keyword) |
+| anything else | your own scheme or token source raised it, or a client hook did on the token request (`python-configuration-resilience`) |
+
+Two consequences:
 
 - It surfaces out of the **operation call**, because the token is fetched lazily on first use. The
   traceback points at whichever operation ran first, not at the client you configured.
 - It raises in `with_raw_response` mode too, because the fetch happens while the request is being
   built, before anything is sent.
 
-Check it **first** in the ladder — nothing was ever sent, so it is a configuration fault, not a
-rejection. The first arm of `provider_error` below does exactly that.
+Nothing was ever sent, so it is a configuration fault, not a rejection. The `except AuthSchemeError`
+arm below maps it that way.
 
-**A missing credential raises nothing**: the request goes out without it and the provider answers,
-typically `401` (`python-authentication`).
+**A missing credential raises it too**: an operation that requires a credentials keyword you never set
+raises `AuthSchemeError` before anything is sent, its `__cause__` a `ValueError` naming the keyword.
+Only an operation whose spec also accepts anonymous callers goes out without it
+(`python-authentication`).
 
 ### Your own mistakes
 
-`ValidationError` from constructing a model with a missing or wrong-typed member, and `TypeError` from
-passing a positional argument to a keyword-only signature, are programming errors. Let them fail
+`ValidationError` from constructing a model with a missing or wrong-typed member, `TypeError` from
+passing a positional argument to a keyword-only signature, and the `ValueError` for a value the SDK
+refuses before sending (a path value its type rejects) are programming errors. None is an
+`SdkError`. Let them fail
 loudly in development; do not let a production ladder swallow them.
 
 ## Guarding every call site
@@ -279,8 +310,8 @@ job, a health check). A connection failure during a read fails just as hard as o
 call left unguarded next to one that is guarded is the one that breaks.
 
 **Convert failures to your own type in one place**, so the rest of the code has a single failure type
-rather than four unrelated ones. The type is yours — the SDK's only exception class is `ApiError`;
-transport and decode failures arrive as library exceptions, below. If your codebase already has an
+rather than several. The type is yours: the SDK's family says *what happened*, and yours carries *what
+your boundary answers*. If your codebase already has an
 error type, give it these two fields instead of adding another:
 
 ```python
@@ -296,14 +327,15 @@ arms whichever way you called (below):
 
 ```python
 import httpx2
-from pydantic import ValidationError
-from {root_package}.core import ApiError, OAuthProviderError
+from {root_package}.core import ApiError, AuthSchemeError, ResponseDecodeError, SdkConnectionError
 from {root_package}.models import {TypedError}
+
+NEVER_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout, httpx2.ProxyError)
 
 def provider_error(status, error) -> ProviderError:
     match (status, error):
         # OUR credentials or OUR quota: the caller did nothing wrong and cannot fix it.
-        case (401 | 403, _) | (_, OAuthProviderError()):
+        case (401 | 403, _):
             return ProviderError(502, "provider refused our credentials")
         case (429, _):
             return ProviderError(503, "rate-limited")
@@ -324,14 +356,18 @@ try:
 except ApiError as e:
     raise provider_error(e.status_code, e.error) from e
 
-except ValidationError as e:
-    raise ProviderError(502, "unreadable response", outcome_unknown=True) from e   # do NOT assume failure
+except AuthSchemeError as e:
+    raise ProviderError(502, "provider refused our credentials") from e   # never sent: configuration
 
-except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout, httpx2.ProxyError) as e:
-    raise ProviderError(502, "Never sent.", outcome_unknown=False) from e   # KNOWN: nothing happened
+except ResponseDecodeError as e:
+    if 200 <= e.status_code < 300:
+        raise ProviderError(502, "unreadable response", outcome_unknown=True) from e   # do NOT assume failure
+    raise provider_error(e.status_code, None) from e                                  # rejected; detail lost
 
-except httpx2.RequestError as e:
-    raise ProviderError(504, "No response.", outcome_unknown=True) from e   # UNKNOWN: may have landed
+except SdkConnectionError as e:
+    if isinstance(e.__cause__, NEVER_SENT):
+        raise ProviderError(502, "Never sent.", outcome_unknown=False) from e   # KNOWN: nothing happened
+    raise ProviderError(504, "No response.", outcome_unknown=True) from e       # UNKNOWN: may have landed
 ```
 
 **Your own time limit needs its own arm.** In async code, an `asyncio.wait_for` around the call raises
@@ -339,8 +375,8 @@ except httpx2.RequestError as e:
 `ProviderError(504, "No response.", outcome_unknown=True)`.
 
 **The raw variant maps through the same function.** A `Failure` is a value, not an exception, so there
-is nothing to chain `from`; and a refused token fetch still raises `ApiError` here (it happens before
-the request is sent), so the `except ApiError` above stays around the raw call too:
+is nothing to chain `from`; and a refused token fetch still raises `AuthSchemeError` here (it happens
+before the request is sent), so the `except` arms above stay around the raw call too:
 
 ```python
 match client.{Group}.with_raw_response.{Operation}(...):
@@ -368,8 +404,7 @@ except ProviderError as e:
 
 Test that the two inputs yield different `(status_code, outcome_unknown)` (`python-testing`).
 
-Always `raise ... from e`. Losing `__cause__` costs you the traceback that names which of the four
-paths you were on.
+Always `raise ... from e`. Losing `__cause__` costs you the traceback that names which path you were on.
 
 ## Presenting failures at your boundary
 
@@ -388,14 +423,17 @@ provider said no". On a lookup both leave you without a record, but only one is 
 lookup gates a create, conflating them turns a corrupt response into a spurious create. If a miss is
 signalled by an empty body, match on *empty*, not on *unparseable*.
 
-**Never surface `str(e)` or a traceback to your caller** — a `ValidationError`'s string embeds
-pydantic type and field-path detail. Log the detail, return a message you wrote.
+**Never surface `str(e)` or a traceback to your caller** — an `SdkError`'s message names the provider's
+URL, and its `__cause__` (a pydantic `ValidationError`, an `httpx2` error) embeds field-path and host
+detail. Log the detail, return a message you wrote.
 
 ## Notes
 
 - **Retries are on by default**; what you catch is the last attempt's failure, the same one a single
   attempt would raise (`python-configuration-resilience`).
-- **A `401` drops the cached token without retrying the call** (`python-authentication`): your code
-  sees one `401` — your boundary answers `502` — and the next call fetches a fresh token.
-- `ApiError` implements `__reduce__`, so it pickles — it survives crossing a process boundary (a
-  Celery result, a multiprocessing queue) with its payload intact.
+- **A `401` to an OAuth token the SDK issued is re-sent once** with a fresh token
+  (`python-authentication`), so the `401` you catch means the fresh token was refused too — your
+  boundary answers `502`. A `401` to a Basic, bearer or API-key credential is never re-sent.
+- Every `SdkError` pickles, so it survives crossing a process boundary (a Celery result, a
+  multiprocessing queue) with its payload intact; `copy` and `deepcopy` work too.
+- Your own cancellation (`KeyboardInterrupt`, `asyncio.CancelledError`) is never wrapped.
