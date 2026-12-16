@@ -201,7 +201,7 @@
 | `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/inventory.md` | Migrating V3 inventory (single and multi-node, WFS) and lag-time calls to V4 Inventory |
 | `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/items.md` | Migrating V3 item, catalog search, retire, taxonomy and item-spec calls to V4 Listings, Catalog and Product Type Definitions |
 | `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/new-in-v4.md` | V4-only capabilities with no V3 counterpart, and V4 operations not to use (unsupported, planned, deprecated) |
-| `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/no-v4-equivalent.md` | Every V3 call with no V4 equivalent, why it stays on V3, and which ones the V4 SDK wraps as V3 operations |
+| `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/no-v4-equivalent.md` | Every V3 call with no V4 equivalent, why it stays on V3 |
 | `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/notifications.md` | Migrating V3 webhook subscriptions to V4 notification destinations and subscriptions, and why it is blocked |
 | `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/orders.md` | Migrating V3 order calls (list, get, acknowledge, ship, cancel, refund, return refunds) to V4 Orders: field and value mappings and behaviour changes |
 | `business-context/(developer-resources)/(versioning)/migrate-to-v4/walmart-v3-to-v4/payments.md` | Migrating V3 recon and settlement report calls to V4 Payments; tax forms and statements that stay on V3 |
